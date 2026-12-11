@@ -31,7 +31,7 @@
       * Works as a Component (job) or a Monitor component. Output is wrapped in
         <-Start Result->/<-End Result-> so a monitor shows the status line, and
         the full detail goes between <-Start Diagnostic->/<-End Diagnostic->.
-      * Optional component variable "UDF" (1-30): writes the status line to that
+      * Optional component variable "UDF" (1-300): writes the status line to that
         Datto user-defined field.
       * Optional component variable "AlertWhenNotExposed" (true/false).
     Runs as SYSTEM in 32-bit or 64-bit Windows PowerShell 3.0+.
@@ -288,7 +288,7 @@ function Invoke-NemesIISCheck {
     }
 
     Write-Output '<-Start Result->'
-    Write-Output "Status=$summary"
+    Write-Output "STATUS=$summary"
     Write-Output '<-End Result->'
     Write-Output '<-Start Diagnostic->'
     if ($facts) {
@@ -298,7 +298,7 @@ function Invoke-NemesIISCheck {
     foreach ($d in $verdict.Details) { Write-Output " - $d" }
     Write-Output '<-End Diagnostic->'
 
-    if ($env:UDF -match '^\d+$' -and [int]$env:UDF -ge 1 -and [int]$env:UDF -le 30) {
+    if ($env:UDF -match '^\d+$' -and [int]$env:UDF -ge 1 -and [int]$env:UDF -le 300) {
         try {
             # Written in the process's own registry view on purpose (unlike the 64-bit reads
             # above): intended to match the view Datto's REG ADD examples write to (not verified live).

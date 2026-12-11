@@ -149,9 +149,9 @@ code{font:14px ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
   <div class="panel">
     <h2>Set it up in Datto RMM</h2>
     <ol class="steps">
-      <li><b>Components → New Component.</b> Category <i>Scripts</i> for a job, or <i>Monitors</i> for a recurring check. Script type <b>PowerShell</b>. Paste the whole of <code>Test-NemesIIS.ps1</code>.</li>
-      <li><b>Add variables (optional).</b> <code>UDF</code> as a string such as <code>12</code>, and <code>AlertWhenNotExposed</code> as a boolean. Datto passes them in as environment variables, which the script reads.</li>
-      <li><b>Name the UDF.</b> In Setup → Account settings → User-defined fields, name the field you picked (for example "NemesIIS") and keep it as text.</li>
+      <li><b>Automation → Components → Create Component.</b> Category <i>Scripts</i> for a job, or <i>Monitors</i> for a recurring check. Script type <b>PowerShell</b>. Paste the whole of <code>Test-NemesIIS.ps1</code>.</li>
+      <li><b>Add variables (optional).</b> <code>UDF</code> as a string such as <code>12</code> (1-300), and <code>AlertWhenNotExposed</code> as a boolean. Datto passes them in as environment variables, which the script reads.</li>
+      <li><b>Name the UDF.</b> In Setup → Global Settings → User-Defined Fields, name the field you picked (for example "NemesIIS") and keep it as Text.</li>
       <li><b>Run a quick job on one IIS server first.</b> Check that the stdout shows the status line and that the UDF column fills in. This is the one part not yet tested live.</li>
       <li><b>Roll out.</b> Schedule the job daily against a filter of your Windows servers, or attach the monitor to a policy. Sort or filter the device list by the UDF column to see who is still exposed.</li>
     </ol>
@@ -174,7 +174,7 @@ const statuses=[
  ['UNKNOWN',1,'Read the diagnostic lines and check by hand.']];
 document.getElementById('st').innerHTML=statuses.map(([s,e,d])=>`<tr><td><span class="pill ${e?'alert':'fine'}">${s}</span></td><td class="x">${e}</td><td>${d}</td></tr>`).join('');
 
-const head=(s)=>`<-Start Result->\nStatus=NemesIIS CVE-2026-142748: ${s}\n<-End Result->\n<-Start Diagnostic->\n`;
+const head=(s)=>`<-Start Result->\nSTATUS=NemesIIS CVE-2026-142748: ${s}\n<-End Result->\n<-Start Diagnostic->\n`;
 const samples=[
  ['NOT_EXPOSED (real)','Real output, dev machine, exit 0',
   head('NOT_EXPOSED (framework unpatched) | 4.8.1=4.8.10002.0 3.5=2.0.50727.9183')+
