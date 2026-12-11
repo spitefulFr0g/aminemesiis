@@ -41,17 +41,35 @@ Assert-Verdict '2025 4.8.1 patched'            (F 26100 $true  @((C '4.8.1' '4.8
 # Win11 26H2 has a higher 4.8.1 threshold
 Assert-Verdict '26H2 4.8.1 9366 is not enough' (F 26300 $true  @((C '4.8.1' '4.8.10002.0'))) 'VULNERABLE' 1
 Assert-Verdict '26H2 4.8.1 10011 patched'      (F 26300 $true  @((C '4.8.1' '4.8.10011.0'))) 'PATCHED' 0
-# Exposure
-Assert-Verdict 'No IIS, unpatched framework'   (F 20348 $false @((C '4.8' '4.8.4800.0'))) 'NOT_EXPOSED' 0
-Assert-Verdict 'No ASP.NET at all'             (F 20348 $false @()) 'NOT_EXPOSED' 0
-$v = Get-NemesIISVerdict (F 26100 $false @((C '4.8' '4.8.4813.0')))
-if ($v.Status -eq 'NOT_EXPOSED' -and $v.FrameworkNote -eq 'framework state unknown') { Write-Output 'PASS  unknown branch, no IIS labelled unknown' }
-else { $script:failures++; Write-Output "FAIL  unknown branch, no IIS -> $($v.Status) / $($v.FrameworkNote)" }
+# Exposure: an unpatched framework without IIS still needs action (exit 1)
+Assert-Verdict 'No IIS, unpatched framework'   (F 20348 $false @((C '4.8' '4.8.4800.0'))) 'PATCH_REQUIRED (NOT_EXPOSED)' 1
+Assert-Verdict 'No IIS, KB staged + reboot'    (F 26100 $false @((C '4.8.1' '4.8.9300.0')) $true @('KB5137282')) 'PATCH_REQUIRED (NOT_EXPOSED)' 1
+Assert-Verdict 'No IIS, patched framework'     (F 20348 $false @((C '4.8' '4.8.4813.0'))) 'PATCHED' 0
+Assert-Verdict 'No ASP.NET at all'             (F 20348 $false @()) 'ASPNET_NOT_INSTALLED' 0
+# Branch with no fix listed for this Windows build: compared with the highest fixed build for the branch
+Assert-Verdict '2025 4.8 (unlisted) at fix, IIS'    (F 26100 $true  @((C '4.8' '4.8.4813.0'))) 'PATCHED' 0
+Assert-Verdict '2025 4.8 (unlisted) below, IIS'     (F 26100 $true  @((C '4.8' '4.8.4800.0'))) 'VULNERABLE' 1
+Assert-Verdict '2025 4.8 (unlisted) at fix, no IIS' (F 26100 $false @((C '4.8' '4.8.4813.0'))) 'PATCHED' 0
+Assert-Verdict '2025 4.8 (unlisted) below, no IIS'  (F 26100 $false @((C '4.8' '4.8.4800.0'))) 'PATCH_REQUIRED (NOT_EXPOSED)' 1
+Assert-Verdict '2016 4.8.1 (unlisted) uses highest' (F 14393 $true  @((C '4.8.1' '4.8.9366.0'))) 'VULNERABLE' 1
+Assert-Verdict '2025 4.8 (unlisted) KB + reboot, IIS' (F 26100 $true @((C '4.8' '4.8.4800.0')) $true @('KB5137282')) 'VULNERABLE' 1
+$d = (Get-NemesIISVerdict (F 26100 $false @((C '4.8' '4.8.4800.0')))).Details -join "`n"
+if ($d -match '\(4\.8\.1\) and install' -and $d -notmatch 'Install KB') { Write-Output 'PASS  unlisted branch: move-to advice, no KB advice' }
+else { $script:failures++; Write-Output "FAIL  unlisted branch advice:`n$d" }
 # Unsupported OS / branches
 Assert-Verdict '2012 R2 with IIS'              (F 9600  $true  @((C '4.8' '4.8.4813.0'))) 'NO_PATCH_AVAILABLE' 1
-Assert-Verdict '2012 R2 without IIS'           (F 9600  $false @((C '4.8' '4.8.4813.0'))) 'NOT_EXPOSED' 0
+Assert-Verdict '2012 R2 without IIS'           (F 9600  $false @((C '4.8' '4.8.4813.0'))) 'NO_PATCH_AVAILABLE (NOT_EXPOSED)' 1
 Assert-Verdict '2022 .NET 4.5 (pre-4.6.2)'     (F 20348 $true  @((C 'pre-4.6.2' '4.0.30319.42000'))) 'VULNERABLE' 1
-Assert-Verdict '2025 with 4.8 branch (unlisted)' (F 26100 $true @((C '4.8' '4.8.4813.0'))) 'UNKNOWN' 1
+
+# Full STATUS line text (what lands in the monitor alert and the UDF)
+$cases = @(
+    @{ F = (F 20348 $false @((C '4.8' '4.8.4805.0'))); Want = 'PATCH_REQUIRED (NOT_EXPOSED) | 4.8=4.8.4805.0 | NemesIIS CVE-2026-142748' },
+    @{ F = (F 20348 $false @());                       Want = 'ASPNET_NOT_INSTALLED | NemesIIS CVE-2026-142748' }
+)
+foreach ($t in $cases) {
+    $got = Format-NemesIISSummary (Get-NemesIISVerdict $t.F) $t.F
+    if ($got -eq $t.Want) { Write-Output "PASS  summary '$got'" } else { $script:failures++; Write-Output "FAIL  summary '$got', want '$($t.Want)'" }
+}
 
 # System.Web file version -> branch mapping (an unpatched 4.8.1 file must never map to the 4.8 branch)
 $map = @{ '4.8.9300.0' = '4.8.1'; '4.8.10002.0' = '4.8.1'; '4.8.9366.0' = '4.8.1'; '4.8.4813.0' = '4.8'; '4.8.4700.0' = '4.8'

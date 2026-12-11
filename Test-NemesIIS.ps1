@@ -15,17 +15,23 @@
     reboot are reported as supporting evidence.
 
     Statuses (exit code in brackets):
-      PATCHED            [0] Every installed .NET Framework branch is at or above the fixed build.
-      NOT_EXPOSED        [0] IIS with ASP.NET is not installed, so the flaw is not reachable over
-                             HTTP through IIS. (Non-IIS ASP.NET hosts such as SSRS on HTTP.sys
-                             are not covered.) The framework patch state is still reported. Use
-                             -AlertWhenNotExposed to alert on an unpatched framework anyway.
-      VULNERABLE         [1] IIS with ASP.NET is installed and a .NET branch is below the fixed build.
-      REBOOT_REQUIRED    [1] A December 2026 KB is installed but the files are still old and a
-                             reboot is pending. Still vulnerable until the reboot.
-      NO_PATCH_AVAILABLE [1] IIS with ASP.NET on a Windows build Microsoft lists no fix for
-                             (for example Server 2012 R2). Upgrade, isolate or block access.
-      UNKNOWN            [1] The script could not decide. Read the detail lines.
+      PATCHED              [0] Every installed .NET Framework branch is at or above the fixed
+                               build. Where Microsoft lists no fix for a branch on this Windows
+                               build, the highest fixed build it lists for that branch is used.
+      ASPNET_NOT_INSTALLED [0] No System.Web.dll: ASP.NET is not installed, nothing to patch.
+      PATCH_REQUIRED (NOT_EXPOSED)
+                           [1] IIS with ASP.NET is not installed, but the framework is unpatched.
+                               Patch now: it is exposed as soon as IIS is added, and ASP.NET
+                               hosted outside IIS (e.g. SSRS on HTTP.sys) may already be reachable.
+      NO_PATCH_AVAILABLE (NOT_EXPOSED)
+                           [1] IIS with ASP.NET is not installed, and Microsoft lists no fix for
+                               this Windows build. Plan an OS upgrade; do not add IIS.
+      VULNERABLE           [1] IIS with ASP.NET is installed and a .NET branch is below the fixed build.
+      REBOOT_REQUIRED      [1] A December 2026 KB is installed but the files are still old and a
+                               reboot is pending. Still vulnerable until the reboot.
+      NO_PATCH_AVAILABLE   [1] IIS with ASP.NET on a Windows build Microsoft lists no fix for
+                               (for example Server 2012 R2). Upgrade, isolate or block access.
+      UNKNOWN              [1] The script could not decide. Read the detail lines.
 
     Datto RMM:
       * Works as a Component (job) or a Monitor component. Output is wrapped in
@@ -33,16 +39,13 @@
         the full detail goes between <-Start Diagnostic->/<-End Diagnostic->.
       * Optional component variable "UDF" (1-300): writes the status line to that
         Datto user-defined field.
-      * Optional component variable "AlertWhenNotExposed" (true/false).
     Runs as SYSTEM in 32-bit or 64-bit Windows PowerShell 3.0+.
 
 .NOTES
     Fixed builds: MSRC Security Update Guide, CVE-2026-142748, release 2026-Dec.
 #>
 [CmdletBinding()]
-param(
-    [switch]$AlertWhenNotExposed
-)
+param()
 
 Set-StrictMode -Version 2
 
@@ -112,11 +115,12 @@ function Get-NemesIISVerdict {
             return @{ Status = 'UNKNOWN'; ExitCode = 1; Details = $details.ToArray() }
         }
         $details.Add('No .NET Framework System.Web.dll found: ASP.NET is not installed.')
-        return @{ Status = 'NOT_EXPOSED'; ExitCode = 0; Details = $details.ToArray() }
+        return @{ Status = 'ASPNET_NOT_INSTALLED'; ExitCode = 0; Details = $details.ToArray() }
     }
 
     $unpatched = @()
     $unknown = @()
+    $kbFixes = $false   # at least one unpatched branch is fixed by this build's December KB
     foreach ($c in @($Facts.Components)) {
         if ($null -eq $os) {
             $details.Add(("{0} System.Web {1}: no Microsoft fix listed for Windows build {2}." -f $c.Branch, $c.Version, $Facts.OSBuild))
@@ -129,17 +133,35 @@ function Get-NemesIISVerdict {
             continue
         }
         $fixedStr = $os.Fixed[$c.Branch]
+        $borrowed = $false
         if (-not $fixedStr) {
-            $details.Add(("{0} System.Web {1}: no fixed build published for branch {0} on {2}." -f $c.Branch, $c.Version, $os.Name))
-            $unknown += $c
-            continue
+            # Microsoft lists no fix for this branch on this Windows build. Compare with the
+            # highest fixed build it lists for the branch on any build, so this can only err
+            # toward reporting unpatched.
+            $highest = $null
+            foreach ($entry in $script:NemesIISFixes.Values) {
+                $f = $entry.Fixed[$c.Branch]
+                if ($f -and ($null -eq $highest -or [version]$f -gt $highest)) { $highest = [version]$f }
+            }
+            if ($null -eq $highest) {
+                $details.Add(("{0} System.Web {1}: no fixed build published for branch {0} on any Windows build." -f $c.Branch, $c.Version))
+                $unknown += $c
+                continue
+            }
+            $fixedStr = "$highest"
+            $borrowed = $true
         }
         $fixed = [version]$fixedStr
+        $note = $(if ($borrowed) { " (no fix listed for $($c.Branch) on $($os.Name); highest fixed build for $($c.Branch) on any Windows build)" } else { '' })
         if ($c.Version -ge $fixed) {
-            $details.Add(("{0} System.Web {1} >= fixed {2}: patched." -f $c.Branch, $c.Version, $fixed))
+            $details.Add(("{0} System.Web {1} >= fixed {2}{3}: patched." -f $c.Branch, $c.Version, $fixed, $note))
         } else {
-            $details.Add(("{0} System.Web {1} <  fixed {2}: NOT patched." -f $c.Branch, $c.Version, $fixed))
+            $details.Add(("{0} System.Web {1} <  fixed {2}{3}: NOT patched." -f $c.Branch, $c.Version, $fixed, $note))
             $unpatched += $c
+            if ($borrowed) {
+                $targets = @($os.Fixed.Keys | Where-Object { $_ -ne '3.5' } | Sort-Object) -join ', '
+                $details.Add(("No update fixes {0} on {1}: move to a branch Microsoft lists for it ({2}) and install its update." -f $c.Branch, $os.Name, $targets))
+            } else { $kbFixes = $true }
         }
     }
 
@@ -150,29 +172,34 @@ function Get-NemesIISVerdict {
         else { $details.Add("None of the December 2026 KBs ($($os.KBs -join ', ')) are listed as installed (a later cumulative update also counts if the build check passes).") }
     }
     if ($Facts.RebootPending) { $details.Add('A reboot is pending.') }
-    $details.Add($(if ($Facts.IISAspNet) { 'IIS with ASP.NET is installed: exposed over HTTP.' } else { 'IIS with ASP.NET is not installed: not reachable over HTTP.' }))
+    $details.Add($(if ($Facts.IISAspNet) { 'IIS with ASP.NET is installed: exposed over HTTP.' } else { 'IIS with ASP.NET is not installed: not reachable through IIS today.' }))
 
     if ($unpatched.Count -eq 0 -and $unknown.Count -eq 0) {
         return @{ Status = 'PATCHED'; ExitCode = 0; Details = $details.ToArray() }
     }
-    if (-not $Facts.IISAspNet) {
-        $state = $(if ($unpatched.Count -gt 0) { 'framework unpatched' } else { 'framework state unknown' })
-        $details.Add("Not exposed, but $state. Patch at the next window.")
-        return @{ Status = 'NOT_EXPOSED'; ExitCode = 0; Details = $details.ToArray(); FrameworkNote = $state }
+    if ($unpatched.Count -eq 0) {
+        return @{ Status = 'UNKNOWN'; ExitCode = 1; Details = $details.ToArray() }
     }
     if ($null -eq $os) {
+        if (-not $Facts.IISAspNet) {
+            $details.Add('This Windows build has no fix. Plan an OS upgrade and do not add IIS. ASP.NET hosted outside IIS (e.g. SSRS on HTTP.sys) may already be reachable.')
+            return @{ Status = 'NO_PATCH_AVAILABLE (NOT_EXPOSED)'; ExitCode = 1; Details = $details.ToArray() }
+        }
         $details.Add('Upgrade the OS, or isolate the server / restrict HTTP access to trusted IPs.')
         return @{ Status = 'NO_PATCH_AVAILABLE'; ExitCode = 1; Details = $details.ToArray() }
     }
-    if ($unpatched.Count -gt 0) {
-        if ($Facts.RebootPending -and $present.Count -gt 0) {
-            $details.Add('Reboot to finish installing the update, then run this check again.')
-            return @{ Status = 'REBOOT_REQUIRED'; ExitCode = 1; Details = $details.ToArray() }
-        }
-        $details.Add("Install $($os.KBs -join ' / ') (or a later .NET Framework cumulative update) and reboot.")
-        return @{ Status = 'VULNERABLE'; ExitCode = 1; Details = $details.ToArray() }
+    $rebootFinishes = $Facts.RebootPending -and $present.Count -gt 0 -and $kbFixes
+    $action = $(if ($rebootFinishes) { 'Reboot to finish installing the update, then run this check again.' }
+                elseif ($kbFixes) { "Install $($os.KBs -join ' / ') (or a later .NET Framework cumulative update) and reboot." }
+                else { 'No update for this Windows build fixes the installed .NET version: follow the step above.' })
+    if (-not $Facts.IISAspNet) {
+        $details.Add('The .NET Framework is unpatched. Patch now: the server becomes exposed as soon as IIS is added, and ASP.NET hosted outside IIS (e.g. SSRS on HTTP.sys) may already be reachable.')
+        $details.Add($action)
+        return @{ Status = 'PATCH_REQUIRED (NOT_EXPOSED)'; ExitCode = 1; Details = $details.ToArray() }
     }
-    return @{ Status = 'UNKNOWN'; ExitCode = 1; Details = $details.ToArray() }
+    $details.Add($action)
+    if ($rebootFinishes) { return @{ Status = 'REBOOT_REQUIRED'; ExitCode = 1; Details = $details.ToArray() } }
+    return @{ Status = 'VULNERABLE'; ExitCode = 1; Details = $details.ToArray() }
 }
 
 # --- Fact collection ---------------------------------------------------------
@@ -265,11 +292,17 @@ function Get-NemesIISFacts {
     }
 }
 
+function Format-NemesIISSummary {
+    # Status first, so the UDF column sorts and reads by status; the CVE label goes last.
+    param([hashtable]$Verdict, $Facts)
+    $summary = "$($Verdict.Status)"
+    if ($Facts -and $Facts.Components) {
+        $summary += " | " + (($Facts.Components | ForEach-Object { "$($_.Branch)=$($_.Version)" }) -join ' ')
+    }
+    return $summary + " | NemesIIS CVE-2026-142748"
+}
+
 function Invoke-NemesIISCheck {
-    param([switch]$AlertWhenNotExposed)
-
-    if ($env:AlertWhenNotExposed -match '^(?i:true|1|yes)$') { $AlertWhenNotExposed = $true }
-
     try {
         $facts = Get-NemesIISFacts
         $verdict = Get-NemesIISVerdict $facts
@@ -279,15 +312,7 @@ function Invoke-NemesIISCheck {
     }
 
     $exit = $verdict.ExitCode
-    if ($AlertWhenNotExposed -and $verdict.Status -eq 'NOT_EXPOSED' -and $verdict.ContainsKey('FrameworkNote')) { $exit = 1 }
-
-    # Status first, so the UDF column sorts and reads by status; the CVE label goes last.
-    $summary = "$($verdict.Status)"
-    if ($verdict.Status -eq 'NOT_EXPOSED' -and $verdict.ContainsKey('FrameworkNote')) { $summary += " ($($verdict.FrameworkNote))" }
-    if ($facts -and $facts.Components) {
-        $summary += " | " + (($facts.Components | ForEach-Object { "$($_.Branch)=$($_.Version)" }) -join ' ')
-    }
-    $summary += " | NemesIIS CVE-2026-142748"
+    $summary = Format-NemesIISSummary $verdict $facts
 
     Write-Output '<-Start Result->'
     Write-Output "STATUS=$summary"
@@ -318,6 +343,6 @@ function Invoke-NemesIISCheck {
 # Run unless dot-sourced (the tests dot-source this file to reach the functions).
 if ($MyInvocation.InvocationName -ne '.') {
     $script:NemesIISExitCode = 1
-    Invoke-NemesIISCheck -AlertWhenNotExposed:$AlertWhenNotExposed
+    Invoke-NemesIISCheck
     exit $script:NemesIISExitCode
 }

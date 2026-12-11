@@ -21,8 +21,11 @@ Framework 3.5 and 4.6.2 to 4.8.1, reachable through IIS. Microsoft fixed it on
 2. Reads the version of `System.Web.dll` in the GAC, which is the copy IIS loads. It reads
    both the .NET 4.x copy and, if .NET 3.5 is installed, the 2.0 copy.
 3. Compares each version with Microsoft's fixed build for that Windows build and .NET
-   version, taken from the MSRC Security Update Guide entry for CVE-2026-142748.
-4. Checks whether IIS is installed with ASP.NET, which decides whether the server is exposed.
+   version, taken from the MSRC Security Update Guide entry for CVE-2026-142748. If
+   Microsoft lists no fix for that .NET version on that Windows build, it compares with the
+   highest fixed build Microsoft lists for that .NET version on any Windows build.
+4. Checks whether IIS is installed with ASP.NET, which decides whether the server is exposed
+   now. An unpatched server without IIS still needs patching.
 5. Reports the December KBs and any pending reboot as supporting evidence.
 
 It checks the file version, not the KB, because later monthly updates replace the
@@ -34,11 +37,23 @@ later update.
 | Status | Exit | Meaning | What to do |
 | --- | --- | --- | --- |
 | `PATCHED` | 0 | Every installed .NET version is at or above the fixed build | Nothing |
-| `NOT_EXPOSED` | 0 | IIS with ASP.NET is not installed, so it can't be reached through IIS | If the line says "framework unpatched", patch at the next window |
+| `ASPNET_NOT_INSTALLED` | 0 | ASP.NET isn't installed (no `System.Web.dll`), so nothing on the server can be vulnerable | Nothing |
+| `PATCH_REQUIRED (NOT_EXPOSED)` | 1 | .NET is below the fixed build, but IIS with ASP.NET isn't installed, so it can't be reached through IIS today. It is exposed as soon as IIS is added, and ASP.NET hosted another way (such as SSRS on HTTP.sys) may be reachable now | Patch now: install the KB named in the output, or any later .NET update, then reboot |
+| `NO_PATCH_AVAILABLE (NOT_EXPOSED)` | 1 | IIS with ASP.NET isn't installed, and the Windows version has no fix (Server 2012 / 2012 R2) | Plan an OS upgrade. Don't add IIS to this server |
 | `VULNERABLE` | 1 | IIS with ASP.NET is installed and a .NET version is below the fixed build | Install the KB named in the output, or any later .NET update, then reboot |
 | `REBOOT_REQUIRED` | 1 | The December KB is installed but the old files are still in place until a reboot | Reboot now |
 | `NO_PATCH_AVAILABLE` | 1 | IIS with ASP.NET on a Windows version with no fix (Server 2012 / 2012 R2) | Upgrade, isolate the server, or restrict HTTP access to trusted IPs |
 | `UNKNOWN` | 1 | The script couldn't decide | Read the diagnostic lines and check by hand |
+
+Every status with exit 1 needs action. `(NOT_EXPOSED)` only says the server can't be
+reached through IIS today. It doesn't make the server safe.
+
+**Upgrading from an earlier version of this script:** `NOT_EXPOSED` is gone. Servers
+without ASP.NET now read `ASPNET_NOT_INSTALLED`, and servers without IIS but with an
+unpatched framework now read `PATCH_REQUIRED (NOT_EXPOSED)` or
+`NO_PATCH_AVAILABLE (NOT_EXPOSED)` and alert. Update any Datto filters or reports that
+match `NOT_EXPOSED`. The `AlertWhenNotExposed` variable is no longer used: delete it from
+your components.
 
 ## Requirements
 
@@ -66,7 +81,7 @@ the detail lines. The line starts with the status, then each .NET version found,
 CVE label:
 
 ```text
-STATUS=NOT_EXPOSED (framework unpatched) | 4.8=4.8.4805.0 | NemesIIS CVE-2026-142748
+STATUS=PATCH_REQUIRED (NOT_EXPOSED) | 4.8=4.8.4805.0 | NemesIIS CVE-2026-142748
 ```
 
 The same text, without `STATUS=`, goes to the UDF and to monitor alerts. Datto runs components as `NT AUTHORITY\SYSTEM`. To check the result as
@@ -90,21 +105,19 @@ The script writes at most 255 characters, which is Datto's UDF limit.
 2. Fill in the fields:
    - **Name:** `NemesIIS check (CVE-2026-142748)`
    - **Category:** **Scripts**
-   - **Description:** `Reports PATCHED / VULNERABLE / NOT_EXPOSED for NemesIIS. Exit 1 = action needed.`
+   - **Description:** `Reports NemesIIS patch status (PATCHED, VULNERABLE, PATCH_REQUIRED...). Exit 1 = action needed.`
    - **Script type:** **PowerShell**
    - **Script:** paste the whole of `Test-NemesIIS.ps1`. It is plain ASCII. Datto refuses to
      save a script that contains emojis or icons.
    - **Timeout this script if not completed within (seconds):** `300`
-3. Under **Variables: Component**, click **Add Variable** for each variable:
+3. Under **Variables: Component**, click **Add Variable**:
 
    | Name | Type | Default | Purpose |
    | --- | --- | --- | --- |
    | `UDF` | String | `12` (your number from step 2) | Writes the status line to that UDF. Leave it empty to skip |
-   | `AlertWhenNotExposed` | Boolean | `false` | When `true`, also alerts on servers without IIS whose .NET is unpatched |
 
-   Enter variable names exactly as shown: no `$env:`, no `%`, no spaces. Datto passes them
-   to the script as environment variables, and booleans arrive as the text `true` or
-   `false`, which the script handles.
+   Enter the variable name exactly as shown: no `$env:`, no `%`, no spaces. Datto passes it
+   to the script as an environment variable.
 4. Click **Create Component**.
 
 ### Step 4: Run it once on one IIS server
@@ -128,7 +141,7 @@ tested on a real IIS server.
 2. Target a filter or group that holds your Windows servers.
 3. Schedule it **daily**. While NemesIIS is being actively exploited, you might run it
    every few hours on servers that face the internet.
-4. Set the same variables as in step 3.
+4. Set the same `UDF` variable as in step 3.
 
 ### Step 6 (optional): Add it as a monitor for automatic alerts
 
@@ -136,7 +149,7 @@ Use this when you want an alert to open automatically and clear when the server 
 
 1. Go to **Automation > Components > Create Component** again and paste the same script,
    but choose **Category: Monitors**. You can't change this category later.
-2. Add the same two variables. You can leave `UDF` empty here, because the job already
+2. Add the same `UDF` variable. You can leave it empty here, because the job already
    fills it in.
 3. Open your Windows server monitoring policy from **Policies > All**, or from a site's
    **Policies** page.
@@ -152,8 +165,9 @@ and attaches the diagnostic lines, and on exit 0 it shows the status as the last
 
 - **Device list:** add your UDF column, for example `NemesIIS`. The value starts with the
   status, so the status stays visible in a narrow column and sorting groups servers by
-  status. Filter on `VULNERABLE`, `REBOOT_REQUIRED` or `NO_PATCH_AVAILABLE` to get your
-  work list.
+  status. Filter on `VULNERABLE`, `REBOOT_REQUIRED`, `PATCH_REQUIRED` or
+  `NO_PATCH_AVAILABLE` to get your work list. Do `VULNERABLE` and `REBOOT_REQUIRED` first,
+  then `PATCH_REQUIRED (NOT_EXPOSED)` straight after.
 - **Patching:** approve the KB named in each server's output in your patch policy, or run
   Windows Update. Microsoft lists one per Windows and .NET version:
   - Server 2016: `KB5137295` (4.8) or `KB5134786` (4.6.2 to 4.7.2)
@@ -174,6 +188,8 @@ and attaches the diagnostic lines, and on exit 0 it shows the status as the last
 | `UNKNOWN` with "no System.Web.dll found" | ASP.NET is registered in IIS but its files are missing. Repair .NET Framework, then check by hand |
 | `UNKNOWN` on an old server | PowerShell 2.0 (Server 2008 R2). That OS is unsupported and has no fix |
 | `NO_PATCH_AVAILABLE` | Server 2012 / 2012 R2, or a Windows build Microsoft lists no fix for. Upgrade, or isolate the server |
+| `PATCH_REQUIRED (NOT_EXPOSED)` on a server that never runs web apps | Still patch it. The .NET Framework is vulnerable, and adding IIS later would expose it at once |
+| "No update fixes 4.8 on ..." in the detail lines | That .NET version isn't one Microsoft patches on this Windows version. Move to a version Microsoft lists (named in the line), then update |
 | `REBOOT_REQUIRED` keeps coming back | The update is staged but the server hasn't rebooted. Schedule the reboot |
 | Monitor shows "no data" | The component category isn't **Monitors**, or the policy wasn't pushed again after an edit |
 
@@ -181,9 +197,11 @@ and attaches the diagnostic lines, and on exit 0 it shows the status as the last
 
 - **Covered:** Windows Server 2016, 2019, 2022 and 2025, and Windows 10 1607, 1809, 21H2 and
   22H2, and Windows 11 24H2, 25H2, 26H1 and 26H2. All .NET versions Microsoft lists.
-- **Not covered:** ASP.NET apps hosted outside IIS, such as SSRS on HTTP.sys. They report
-  `NOT_EXPOSED`. Use `AlertWhenNotExposed=true` to flag them anyway.
-- **Not done by this check:** patching, and hunting for signs that a server was already
+- **Not covered:** working out whether ASP.NET apps hosted outside IIS, such as SSRS on
+  HTTP.sys, are reachable. Their servers still alert if the framework is unpatched, as
+  `PATCH_REQUIRED (NOT_EXPOSED)`.
+- **Not done by this check:** patching, rebooting, or any other change to the server, and
+  hunting for signs that a server was already
   compromised. On servers that were exposed, look for `w3wp.exe` starting `cmd.exe` or
   `powershell.exe`, and for new files in web folders. Rotate ASP.NET machine keys after
   patching.
