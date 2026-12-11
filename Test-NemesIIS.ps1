@@ -281,11 +281,13 @@ function Invoke-NemesIISCheck {
     $exit = $verdict.ExitCode
     if ($AlertWhenNotExposed -and $verdict.Status -eq 'NOT_EXPOSED' -and $verdict.ContainsKey('FrameworkNote')) { $exit = 1 }
 
-    $summary = "NemesIIS CVE-2026-142748: $($verdict.Status)"
+    # Status first, so the UDF column sorts and reads by status; the CVE label goes last.
+    $summary = "$($verdict.Status)"
     if ($verdict.Status -eq 'NOT_EXPOSED' -and $verdict.ContainsKey('FrameworkNote')) { $summary += " ($($verdict.FrameworkNote))" }
-    if ($facts) {
+    if ($facts -and $facts.Components) {
         $summary += " | " + (($facts.Components | ForEach-Object { "$($_.Branch)=$($_.Version)" }) -join ' ')
     }
+    $summary += " | NemesIIS CVE-2026-142748"
 
     Write-Output '<-Start Result->'
     Write-Output "STATUS=$summary"

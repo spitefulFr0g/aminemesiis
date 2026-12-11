@@ -174,7 +174,7 @@ const statuses=[
  ['UNKNOWN',1,'Read the diagnostic lines and check by hand.']];
 document.getElementById('st').innerHTML=statuses.map(([s,e,d])=>`<tr><td><span class="pill ${e?'alert':'fine'}">${s}</span></td><td class="x">${e}</td><td>${d}</td></tr>`).join('');
 
-const head=(s)=>`<-Start Result->\nSTATUS=NemesIIS CVE-2026-142748: ${s}\n<-End Result->\n<-Start Diagnostic->\n`;
+const head=(s)=>`<-Start Result->\nSTATUS=${s} | NemesIIS CVE-2026-142748\n<-End Result->\n<-Start Diagnostic->\n`;
 const samples=[
  ['NOT_EXPOSED (real)','Real output, dev machine, exit 0',
   head('NOT_EXPOSED (framework unpatched) | 4.8.1=4.8.10002.0 3.5=2.0.50727.9183')+
