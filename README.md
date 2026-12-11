@@ -13,6 +13,7 @@ Framework 3.5 and 4.6.2 to 4.8.1, reachable through IIS. Microsoft fixed it on
 - Script: [`Test-NemesIIS.ps1`](Test-NemesIIS.ps1)
 - Visual explainer: [`docs/datto-rmm-flow.html`](docs/datto-rmm-flow.html)
 - This guide as a page: [`docs/setup-guide.html`](docs/setup-guide.html)
+- How the script works, for IT techs: [`docs/how-it-works.html`](docs/how-it-works.html)
 
 ## How the check works
 

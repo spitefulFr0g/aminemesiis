@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How the NemesIIS check works</title>
+<meta name="claude:search" content="A technical walkthrough for IT technicians of a PowerShell script that checks Windows servers for the NemesIIS IIS/ASP.NET vulnerability (CVE-2026-142748). It explains what the script reads, how it decides a status, what the output means, how to verify a result by hand and the known limits. A ruled runbook-style reference page.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a senior tech explaining the tool to the team; plain, exact, no hype.
+   IDEA: a ruled planning-office reference sheet, read top to bottom once, then kept for lookups.
+   PICTURE: the three-stage pipeline (collect facts, decide, report) with the real file and registry paths on it.
+   COLOUR and TYPE: stone ground, black ink, brick accent for alert paths, white panels; Schibsted Grotesk.
+   LAYOUT: title + pipeline, section links, then one section per stage, tables carry the detail. */
+:root{color-scheme:light dark;
+  --bg:light-dark(#e7e4df,#171513);--panel:light-dark(#ffffff,#221f1c);--ink:light-dark(#141210,#ece8e2);
+  --mute:light-dark(#5d5750,#a59d93);--rule:light-dark(#c9c3ba,#3a3530);--brick:light-dark(#c8371e,#ff6a4d);
+  --ok:light-dark(#2f6b3a,#7cc48a);--code:light-dark(#f3f1ed,#191715)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(24px,3.5vw,48px) max(5vw,16px)}
+.wrap{max-width:1040px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.05;margin:0 0 12px;text-wrap:balance}
+h2{font-size:26px;line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h3{font-size:18px;margin:22px 0 6px}
+p,li{max-width:72ch}p{margin:0 0 12px}
+.lede{font-size:18px;color:var(--mute)}
+.panel{background:var(--panel);border:1px solid var(--rule);padding:clamp(16px,2.5vw,32px);margin-bottom:20px}
+nav.scroll{display:flex;gap:8px;overflow-x:auto;padding:4px 0 8px;margin-top:18px}
+nav.scroll a{flex:none;color:var(--ink);text-decoration:none;border:1px solid var(--rule);background:var(--panel);padding:10px 14px;font-size:14px;min-height:44px;display:flex;align-items:center}
+nav.scroll a:focus-visible,button:focus-visible{outline:3px solid var(--brick);outline-offset:2px}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;background:var(--bg);z-index:2}}
+html{scroll-padding-top:72px}
+figure{margin:0}figcaption{font-size:14px;color:var(--mute);margin-top:10px}
+svg{display:block;width:100%;height:auto}
+svg text{font:13px "Schibsted Grotesk",sans-serif;fill:currentColor}
+svg .t{font-weight:700;font-size:15px}svg .s{fill:var(--mute)}svg .m{font:12px ui-monospace,Consolas,monospace}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:500;color:var(--mute);font-size:14px;border-bottom:2px solid var(--ink)}
+td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.nw{white-space:nowrap}
+code{font:13.5px ui-monospace,Consolas,monospace;background:var(--code);padding:1px 4px;overflow-wrap:anywhere}
+.codebox{position:relative;margin:10px 0 16px}
+pre{background:var(--code);border-left:3px solid var(--brick);padding:14px 16px;margin:0;overflow-x:auto;font:13px/1.55 ui-monospace,Consolas,monospace}
+pre code{background:none;padding:0}
+.copy{position:absolute;top:6px;right:6px;font:500 13px "Schibsted Grotesk",sans-serif;min-height:36px;padding:0 12px;background:var(--panel);color:var(--ink);border:1px solid var(--rule);cursor:pointer}
+.pill{display:inline-block;font-weight:700;font-size:13px;padding:1px 7px;border:1.5px solid currentColor;white-space:nowrap}
+.alert{color:var(--brick)}.fine{color:var(--ok)}
+ol.rules{padding-left:1.4em}ol.rules li{margin-bottom:10px}
+.note{font-size:14px;color:var(--mute)}
+.scrollx{overflow-x:auto}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<section class="band"><div class="wrap">
+  <h1>How the NemesIIS check works</h1>
+  <p class="lede">A walkthrough of <code>Test-NemesIIS.ps1</code> for the techs who run it and act on its results. It covers what it reads, how it decides, what the output means, and how to check a result by hand.</p>
+
+  <figure class="panel" style="margin-top:18px">
+    <svg viewBox="0 0 1000 250" role="img" aria-label="The script runs in three stages: it collects facts from files and the registry, decides one status by comparing versions with Microsoft's fixed builds, and reports a STATUS line, diagnostics, an exit code and an optional UDF value.">
+      <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+      <g fill="none" stroke="currentColor" stroke-width="1.5">
+        <rect x="10" y="20" width="330" height="210"/><rect x="390" y="20" width="250" height="210" stroke="var(--brick)" stroke-width="2"/><rect x="690" y="20" width="300" height="210"/>
+        <line x1="340" y1="125" x2="386" y2="125" marker-end="url(#a)"/><line x1="640" y1="125" x2="686" y2="125" marker-end="url(#a)"/>
+      </g>
+      <text x="26" y="48" class="t">1 · Collect facts</text><text x="26" y="66" class="s">Get-NemesIISFacts (read-only)</text>
+      <text x="26" y="96" class="m">OS build     CurrentBuildNumber</text>
+      <text x="26" y="118" class="m">.NET 4.x     GAC_64/32 System.Web.dll</text>
+      <text x="26" y="140" class="m">.NET 3.5     GAC 2.0 System.Web.dll</text>
+      <text x="26" y="162" class="m">IIS+ASP.NET  W3SVC, InetStp, config</text>
+      <text x="26" y="184" class="m">Reboot       CBS, WU, PendingRename</text>
+      <text x="26" y="206" class="m">KBs          Get-HotFix</text>
+      <text x="406" y="48" class="t">2 · Decide</text><text x="406" y="66" class="s">Get-NemesIISVerdict (pure logic)</text>
+      <text x="406" y="100">file version ≥ fixed build?</text>
+      <text x="406" y="124">exposed through IIS?</text>
+      <text x="406" y="148">OS has a Microsoft fix?</text>
+      <text x="406" y="172">KB in + reboot pending?</text>
+      <text x="406" y="206" class="t" style="fill:var(--brick)">→ exactly one status</text>
+      <text x="706" y="48" class="t">3 · Report</text><text x="706" y="66" class="s">Invoke-NemesIISCheck</text>
+      <text x="706" y="100" class="m">&lt;-Start Result-&gt;</text>
+      <text x="706" y="120" class="m">STATUS=… one line</text>
+      <text x="706" y="140" class="m">&lt;-Start Diagnostic-&gt; detail</text>
+      <text x="706" y="172">exit 0 = fine · exit 1 = act</text>
+      <text x="706" y="206">optional: UDF via CentraStage</text>
+    </svg>
+    <figcaption>Stage 2 doesn't touch the machine. It takes the facts from stage 1 and returns a status, which is why it can be unit-tested with made-up servers.</figcaption>
+  </figure>
+
+  <nav class="scroll" aria-label="Sections">
+    <a href="#facts">What it reads</a><a href="#versions">Version logic</a><a href="#decide">How it decides</a><a href="#output">Reading the output</a><a href="#verify">Verify by hand</a><a href="#limits">Limits</a><a href="#maintain">Maintaining it</a>
+  </nav>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+
+<div class="panel" id="facts">
+  <h2>1. What it reads, and why</h2>
+  <p>Everything in this stage is read-only. The script installs nothing, changes no settings and restarts nothing. The only write in the whole script is the optional Datto UDF value (see section 4).</p>
+  <div class="scrollx"><table class="stack">
+    <thead><tr><th>Fact</th><th>Where it comes from</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr><td>Windows build</td><td><code>HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\CurrentBuildNumber</code></td><td>Microsoft's fixed build differs by OS. 14393 = Server 2016, 17763 = 2019, 20348 = 2022, 26100 = 2025.</td></tr>
+      <tr><td>.NET 4.x version</td><td><code>%windir%\Microsoft.NET\assembly\GAC_64\System.Web\v4.0_4.0.0.0__b03f5f7f11d50a3a\System.Web.dll</code> and the <code>GAC_32</code> copy</td><td>The GAC copy is the file IIS actually loads. System.Web holds the vulnerable ASP.NET code, and Microsoft's update file lists show it at the fixed build.</td></tr>
+      <tr><td>.NET 3.5 version</td><td><code>%windir%\assembly\GAC_64\System.Web\2.0.0.0__b03f5f7f11d50a3a\System.Web.dll</code> and the <code>GAC_32</code> copy</td><td>.NET 3.5 (CLR 2.0) is patched separately. If the file isn't there, 3.5 isn't installed and is skipped.</td></tr>
+      <tr><td>IIS present</td><td>The <code>W3SVC</code> service exists</td><td>No IIS means NemesIIS can't be reached through IIS.</td></tr>
+      <tr><td>ASP.NET in IIS</td><td><code>HKLM\SOFTWARE\Microsoft\InetStp\Components</code> values <code>ASPNET45</code> / <code>ASPNET</code> = 1, or <code>applicationHost.config</code> mentions <code>aspnet_isapi.dll</code>, <code>aspnet_filter.dll</code>, <code>webengine4.dll</code>, <code>ManagedEngine</code> or <code>ManagedPipelineHandler</code></td><td>Two independent sources. Either one counts, so detection leans towards "exposed" rather than missing a server.</td></tr>
+      <tr><td>Reboot pending</td><td><code>…\Component Based Servicing\RebootPending</code>, <code>…\WindowsUpdate\Auto Update\RebootRequired</code>, <code>Session Manager\PendingFileRenameOperations</code></td><td>Tells "installed but not active yet" apart from "not installed".</td></tr>
+      <tr><td>Installed KBs</td><td><code>Get-HotFix</code></td><td>Supporting evidence only. Never used on its own to call a server patched.</td></tr>
+    </tbody>
+  </table></div>
+  <h3>Why the lowest of the two GAC copies</h3>
+  <p>A 64-bit server has a 64-bit and a 32-bit System.Web. Both are updated together, but if one were left behind, a 32-bit app pool would still be vulnerable. So the script takes the lower of the two versions.</p>
+  <h3>Why it works from a 32-bit Datto agent</h3>
+  <p>A 32-bit PowerShell process on 64-bit Windows sees a redirected registry and System32. The script reads the registry through the 64-bit view, and reads <code>applicationHost.config</code> through <code>%windir%\Sysnative</code>, so a 32-bit run sees the same as a 64-bit one. Both were tested.</p>
+</div>
+
+<div class="panel" id="versions">
+  <h2>2. Version logic</h2>
+  <p><b>Why the file version, not the KB:</b> next month's update replaces the December KB, so "KB5137287 not installed" means nothing once a server has a later update. The System.Web.dll version only goes up, so "version is at least the fixed build" stays true after any later update.</p>
+  <h3>Which .NET version a file belongs to</h3>
+  <p>The script reads this from the file version itself, not from the registry <code>Release</code> value. A stale registry value could otherwise compare an unpatched 4.8.1 file against the lower 4.8 threshold and call it patched.</p>
+  <table class="stack">
+    <thead><tr><th>System.Web file version</th><th>Branch</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td class="nw"><code>4.8.9xxx</code> and higher</td><td>4.8.1</td><td>.NET Framework 4.8.1</td></tr>
+      <tr><td class="nw"><code>4.8.0</code> to <code>4.8.8999</code></td><td>4.8</td><td>.NET Framework 4.8</td></tr>
+      <tr><td class="nw"><code>4.6.x</code> / <code>4.7.x</code></td><td>4.7</td><td>4.6.2 to 4.7.2. Microsoft patches all of these to one build, 4.7.4152.</td></tr>
+      <tr><td class="nw"><code>4.0.30319.x</code></td><td>pre-4.6.2</td><td>4.5.x, out of support. Always reported as not patched.</td></tr>
+      <tr><td class="nw"><code>2.0.50727.x</code></td><td>3.5</td><td>.NET Framework 3.5</td></tr>
+    </tbody>
+  </table>
+  <h3>Fixed builds (MSRC, CVE-2026-142748, December 2026)</h3>
+  <div class="scrollx"><table>
+    <thead><tr><th>Windows</th><th class="n">Build</th><th>3.5</th><th>4.6.2–4.7.2</th><th>4.8</th><th>4.8.1</th><th>KBs</th></tr></thead>
+    <tbody id="fx"></tbody>
+  </table></div>
+  <p class="note">Windows builds not in this table, such as Server 2012 R2 (9600), have no Microsoft fix. The script treats them as unpatchable.</p>
+</div>
+
+<div class="panel" id="decide">
+  <h2>3. How it decides</h2>
+  <p>The rules are checked in this order, and the first one that matches sets the status.</p>
+  <ol class="rules">
+    <li><b>No System.Web found at all.</b> If IIS has ASP.NET registered, that's a contradiction, so <span class="pill alert">UNKNOWN</span>. Otherwise ASP.NET isn't installed: <span class="pill fine">NOT_EXPOSED</span>.</li>
+    <li>Each installed branch is compared with the fixed build for this Windows build. A branch is <i>unpatched</i> if it's below the fixed build, out of support, or on a Windows build with no fix. It is <i>unknown</i> if Microsoft lists no fixed build for that branch on this OS.</li>
+    <li><b>Everything patched</b> → <span class="pill fine">PATCHED</span>, whatever the IIS state.</li>
+    <li><b>Not exposed</b> (no IIS with ASP.NET) → <span class="pill fine">NOT_EXPOSED</span>, with "(framework unpatched)" or "(framework state unknown)" added. It alerts only if <code>AlertWhenNotExposed=true</code>.</li>
+    <li><b>Exposed, on a Windows build with no fix</b> → <span class="pill alert">NO_PATCH_AVAILABLE</span>.</li>
+    <li><b>Exposed, unpatched, a December KB installed and a reboot pending</b> → <span class="pill alert">REBOOT_REQUIRED</span>.</li>
+    <li><b>Exposed and unpatched</b> → <span class="pill alert">VULNERABLE</span>.</li>
+    <li>Anything left over, such as a branch with no published fixed build → <span class="pill alert">UNKNOWN</span>.</li>
+  </ol>
+  <p>Two design choices follow from this. A pending reboot alone never turns VULNERABLE into REBOOT_REQUIRED, because Windows often has a reboot pending for unrelated reasons. And when the script can't tell, it alerts rather than passing.</p>
+</div>
+
+<div class="panel" id="output">
+  <h2>4. Reading the output</h2>
+  <p>This is real output from a test machine (Windows 11 26H2, no IIS), with notes on what each part means.</p>
+  <div class="codebox"><button class="copy" type="button">Copy</button><pre><code>&lt;-Start Result-&gt;
+STATUS=NemesIIS CVE-2026-142748: NOT_EXPOSED (framework unpatched) | 4.8.1=4.8.10002.0 3.5=2.0.50727.9183
+&lt;-End Result-&gt;
+&lt;-Start Diagnostic-&gt;
+Host: SERVER01 | Windows 10 Pro (build 26300) | .NET 4 Release 534296
+IIS (W3SVC) present: False | ASP.NET registered in IIS: False
+ - 4.8.1 System.Web 4.8.10002.0 &lt;  fixed 4.8.10011.0: NOT patched.
+ - 3.5 System.Web 2.0.50727.9183 &lt;  fixed 2.0.50727.9192: NOT patched.
+ - None of the December 2026 KBs (KB5137299) are listed as installed (...)
+ - A reboot is pending.
+ - IIS with ASP.NET is not installed: not reachable over HTTP.
+ - Not exposed, but framework unpatched. Patch at the next window.
+&lt;-End Diagnostic-&gt;</code></pre></div>
+  <table class="stack">
+    <thead><tr><th>Part</th><th>What it tells you</th></tr></thead>
+    <tbody>
+      <tr><td><code>STATUS=</code> line</td><td>The answer, plus each branch and the version found. This line goes to the Datto monitor alert and the UDF.</td></tr>
+      <tr><td>Host line</td><td>Windows edition and build. "Windows 10 Pro" on build 26300 is normal: Windows 11 still reports that product name in the registry.</td></tr>
+      <tr><td><code>&lt;</code> / <code>&gt;=</code> lines</td><td>The comparison for each branch: the version found and the fixed build it was checked against.</td></tr>
+      <tr><td>KB line</td><td>Whether the expected December KBs are installed. Being missing doesn't mean unpatched if a later update raised the version.</td></tr>
+      <tr><td>Last line</td><td>What to do next.</td></tr>
+    </tbody>
+  </table>
+  <h3>Exit codes and Datto</h3>
+  <p><b>Exit 0</b> (<span class="pill fine">PATCHED</span>, <span class="pill fine">NOT_EXPOSED</span>) is a successful job and a healthy monitor. <b>Exit 1</b> (every other status) shows as a failed job and raises a monitor alert. A failed job here means "action needed", not that the script broke.</p>
+  <p>If the <code>UDF</code> variable is a number from 1 to 300, the <code>STATUS=</code> text, cut to 255 characters, is written to <code>HKLM\SOFTWARE\CentraStage\Custom&lt;N&gt;</code>. The agent uploads it and then deletes the value. This is the script's only write.</p>
+</div>
+
+<div class="panel" id="verify">
+  <h2>5. Verify a result by hand</h2>
+  <p>To double-check a server, run these in an elevated PowerShell window. They read the same things the script does.</p>
+  <h3>Windows build and System.Web versions</h3>
+  <div class="codebox"><button class="copy" type="button">Copy</button><pre><code>(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber
+Get-ChildItem "$env:windir\Microsoft.NET\assembly\GAC_*\System.Web\*\System.Web.dll",
+              "$env:windir\assembly\GAC_*\System.Web\*\System.Web.dll" -ErrorAction SilentlyContinue |
+  ForEach-Object { '{0}  {1}' -f $_.VersionInfo.FileVersionRaw, $_.FullName }</code></pre></div>
+  <p>Compare each version with the row for that build in the table in section 2. On PowerShell 5.1 and earlier, <code>FileVersionRaw</code> may be empty. Use <code>$_.VersionInfo.FileVersion</code> instead.</p>
+  <h3>Is IIS serving ASP.NET?</h3>
+  <div class="codebox"><button class="copy" type="button">Copy</button><pre><code>Get-Service W3SVC -ErrorAction SilentlyContinue
+Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\InetStp\Components' -ErrorAction SilentlyContinue |
+  Select-Object ASPNET45, ASPNET
+# Server only:
+Get-WindowsFeature Web-Asp-Net45, Web-Asp-Net | Format-Table Name, InstallState</code></pre></div>
+  <h3>Is the KB in, and is a reboot pending?</h3>
+  <div class="codebox"><button class="copy" type="button">Copy</button><pre><code>Get-HotFix -Id KB5137287, KB5137284 -ErrorAction SilentlyContinue   # use the KBs for this OS
+Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'</code></pre></div>
+  <h3>Run the script itself</h3>
+  <div class="codebox"><button class="copy" type="button">Copy</button><pre><code>powershell -NoProfile -ExecutionPolicy Bypass -File .\Test-NemesIIS.ps1; "exit: $LASTEXITCODE"</code></pre></div>
+</div>
+
+<div class="panel" id="limits">
+  <h2>6. Limits to know</h2>
+  <table class="stack">
+    <thead><tr><th>Case</th><th>What happens</th></tr></thead>
+    <tbody>
+      <tr><td>Server 2012 / 2012 R2 with IIS</td><td>Reported as <span class="pill alert">NO_PATCH_AVAILABLE</span>. Microsoft has no fix. Upgrade, isolate the server, or restrict HTTP access to trusted IPs.</td></tr>
+      <tr><td>ASP.NET without IIS (SSRS on HTTP.sys)</td><td>Reported as NOT_EXPOSED because the check looks at IIS. Set <code>AlertWhenNotExposed=true</code> to flag these too.</td></tr>
+      <tr><td>PowerShell 2.0 (2008 R2)</td><td>The script fails and reports UNKNOWN. That OS has no fix anyway.</td></tr>
+      <tr><td>Patched but not rebooted</td><td>Windows can't replace a System.Web.dll that is in use, so the old version stays until the reboot. The server can't show PATCHED early.</td></tr>
+      <tr><td>Already compromised</td><td>Not checked. A server can be PATCHED and still have been breached before the patch. On exposed servers, look for <code>w3wp.exe</code> starting <code>cmd.exe</code> or <code>powershell.exe</code>, and for new files in web folders. Rotate ASP.NET machine keys after patching.</td></tr>
+      <tr><td>Exchange, SharePoint, WSUS, RD Web Access</td><td>Covered. They run on IIS with ASP.NET 4.x, so they're checked like any other IIS server.</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="panel" id="maintain">
+  <h2>7. Maintaining it</h2>
+  <ul>
+    <li><b>New fixed builds or a new Windows build:</b> add or edit an entry in <code>$script:NemesIISFixes</code> at the top of the script (Windows build number, then fixed version per branch, then KBs). Then re-run the tests.</li>
+    <li><b>Tests:</b> <code>powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-NemesIIS.Tests.ps1</code> runs the decision logic against made-up servers. No Pester is needed.</li>
+    <li><b>Changing the script in Datto:</b> paste the new version into the component. For the monitor, push the monitoring policy again so devices get it.</li>
+  </ul>
+  <p class="note">Sources: the MSRC Security Update Guide entry for CVE-2026-142748, the Microsoft update file lists for KB5137295 and KB5134786, and the Datto RMM help pages on components, input variables, component monitors and UDFs.</p>
+</div>
+
+</div></section>
+
+<script>{
+const fx=[
+ ['Server 2016 / Win10 1607','14393','2.0.50727.8990','4.7.4152.0','4.8.4813.0','—','KB5134786, KB5137295'],
+ ['Server 2019 / Win10 1809','17763','2.0.50727.9077','4.7.4152.0','4.8.4813.0','—','KB5137290, KB5137289'],
+ ['Windows 10 21H2 / 22H2','19044/5','2.0.50727.9192','—','4.8.4813.0','4.8.9366.0','KB5137288, KB5137285'],
+ ['Server 2022','20348','2.0.50727.9192','—','4.8.4813.0','4.8.9366.0','KB5137287, KB5137284'],
+ ['Server 2025 / Win11 24H2','26100','2.0.50727.9192','—','—','4.8.9366.0','KB5137282'],
+ ['Windows 11 25H2','26200','2.0.50727.9192','—','—','4.8.9366.0','KB5137282'],
+ ['Windows 11 26H2','26300','2.0.50727.9192','—','—','4.8.10011.0','KB5137299'],
+ ['Windows 11 26H1','28000','2.0.50727.9192','—','—','4.8.9366.0','KB5137297, KB5138063']];
+document.getElementById('fx').innerHTML=fx.map(r=>`<tr><td>${r[0]}</td><td class="n">${r[1]}</td>${r.slice(2,6).map(v=>`<td class="nw"><code>${v}</code></td>`).join('')}<td>${r[6]}</td></tr>`).join('');
+document.querySelectorAll('.copy').forEach(b=>b.addEventListener('click',async()=>{
+  const t=b.nextElementSibling.textContent;
+  try{await navigator.clipboard.writeText(t);b.textContent='Copied';}catch{b.textContent='Copy blocked';}
+  setTimeout(()=>b.textContent='Copy',1500);}));
+}</script>
+</body>
+</html>
