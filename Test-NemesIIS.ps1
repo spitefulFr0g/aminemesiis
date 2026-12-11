@@ -17,10 +17,12 @@
     Statuses (exit code in brackets):
       PATCHED            [0] Every installed .NET Framework branch is at or above the fixed build.
       NOT_EXPOSED        [0] IIS with ASP.NET is not installed, so the flaw is not reachable over
-                             HTTP. The framework patch state is still reported. Use
+                             HTTP through IIS. (Non-IIS ASP.NET hosts such as SSRS on HTTP.sys
+                             are not covered.) The framework patch state is still reported. Use
                              -AlertWhenNotExposed to alert on an unpatched framework anyway.
       VULNERABLE         [1] IIS with ASP.NET is installed and a .NET branch is below the fixed build.
-      REBOOT_REQUIRED    [1] A fixed build is staged but a reboot is pending. Still vulnerable.
+      REBOOT_REQUIRED    [1] A December 2026 KB is installed but the files are still old and a
+                             reboot is pending. Still vulnerable until the reboot.
       NO_PATCH_AVAILABLE [1] IIS with ASP.NET on a Windows build Microsoft lists no fix for
                              (for example Server 2012 R2). Upgrade, isolate or block access.
       UNKNOWN            [1] The script could not decide. Read the detail lines.
@@ -77,14 +79,16 @@ $script:NemesIISFixes = @{
                KBs = @('KB5137297', 'KB5138063') }
 }
 
-function Get-NetFx4Branch {
-    # Maps the NDP\v4\Full Release DWORD to the branch key Microsoft services.
-    param([int]$Release)
-    if ($Release -ge 533320) { return '4.8.1' }
-    if ($Release -ge 528040) { return '4.8' }
-    if ($Release -ge 394802) { return '4.7' }   # 4.6.2 - 4.7.2 share one servicing branch
-    if ($Release -gt 0)      { return 'pre-4.6.2' }
-    return $null
+function Get-SystemWebBranch {
+    # Maps a v4 System.Web.dll file version to the branch Microsoft services. The file
+    # version is used, not the NDP Release value, so a stale Release value cannot
+    # pair a file with the wrong (lower) fixed build.
+    param([version]$Version)
+    if ($Version.Minor -ge 8 -and $Version.Build -ge 9000) { return '4.8.1' }
+    if ($Version.Minor -ge 8) { return '4.8' }
+    # 4.6.2 - 4.7.2 share one servicing branch; the fix lifts 4.6.2 to 4.7.4152 (KB5134786).
+    if ($Version.Minor -ge 6) { return '4.7' }
+    return 'pre-4.6.2'   # 4.5.x ships System.Web 4.0.30319.x
 }
 
 function Get-NemesIISVerdict {
@@ -103,6 +107,10 @@ function Get-NemesIISVerdict {
     $os = $script:NemesIISFixes[[int]$Facts.OSBuild]
 
     if (-not $Facts.Components -or @($Facts.Components).Count -eq 0) {
+        if ($Facts.IISAspNet) {
+            $details.Add('ASP.NET is registered in IIS but no System.Web.dll was found in the GAC. Check manually.')
+            return @{ Status = 'UNKNOWN'; ExitCode = 1; Details = $details.ToArray() }
+        }
         $details.Add('No .NET Framework System.Web.dll found: ASP.NET is not installed.')
         return @{ Status = 'NOT_EXPOSED'; ExitCode = 0; Details = $details.ToArray() }
     }
@@ -135,6 +143,7 @@ function Get-NemesIISVerdict {
         }
     }
 
+    $present = @()
     if ($os) {
         $present = @($os.KBs | Where-Object { @($Facts.InstalledKBs) -contains $_ })
         if ($present.Count -gt 0) { $details.Add("December 2026 KB(s) installed: $($present -join ', ').") }
@@ -149,14 +158,14 @@ function Get-NemesIISVerdict {
     if (-not $Facts.IISAspNet) {
         $state = $(if ($unpatched.Count -gt 0) { 'framework unpatched' } else { 'framework state unknown' })
         $details.Add("Not exposed, but $state. Patch at the next window.")
-        return @{ Status = 'NOT_EXPOSED'; ExitCode = 0; Details = $details.ToArray(); FrameworkUnpatched = $true }
+        return @{ Status = 'NOT_EXPOSED'; ExitCode = 0; Details = $details.ToArray(); FrameworkNote = $state }
     }
     if ($null -eq $os) {
         $details.Add('Upgrade the OS, or isolate the server / restrict HTTP access to trusted IPs.')
         return @{ Status = 'NO_PATCH_AVAILABLE'; ExitCode = 1; Details = $details.ToArray() }
     }
     if ($unpatched.Count -gt 0) {
-        if ($Facts.RebootPending) {
+        if ($Facts.RebootPending -and $present.Count -gt 0) {
             $details.Add('Reboot to finish installing the update, then run this check again.')
             return @{ Status = 'REBOOT_REQUIRED'; ExitCode = 1; Details = $details.ToArray() }
         }
@@ -213,14 +222,7 @@ function Get-NemesIISFacts {
         "$win\Microsoft.NET\assembly\GAC_64\System.Web\v4.0_4.0.0.0__b03f5f7f11d50a3a\System.Web.dll",
         "$win\Microsoft.NET\assembly\GAC_32\System.Web\v4.0_4.0.0.0__b03f5f7f11d50a3a\System.Web.dll")
     $release = Get-RegValue64 'SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' 'Release'
-    if ($v4) {
-        $branch = Get-NetFx4Branch ([int]$release)
-        if (-not $branch) {
-            # No Release value: infer the branch from the file version itself.
-            $branch = $(if ($v4.Minor -ge 8 -and $v4.Build -ge 9000) { '4.8.1' } elseif ($v4.Minor -ge 8) { '4.8' } else { '4.7' })
-        }
-        $components += @{ Branch = $branch; Version = $v4 }
-    }
+    if ($v4) { $components += @{ Branch = (Get-SystemWebBranch $v4); Version = $v4 } }
 
     $v2 = Get-LowestSystemWebVersion @(
         "$win\assembly\GAC_64\System.Web\2.0.0.0__b03f5f7f11d50a3a\System.Web.dll",
@@ -238,7 +240,7 @@ function Get-NemesIISFacts {
         $appHost = "$sys32\inetsrv\config\applicationHost.config"
         if (-not $aspnetInIis -and (Test-Path -LiteralPath $appHost)) {
             try {
-                if (Select-String -LiteralPath $appHost -Pattern 'aspnet_isapi\.dll|aspnet_filter\.dll|ManagedPipelineHandler' -Quiet) { $aspnetInIis = $true }
+                if (Select-String -LiteralPath $appHost -Pattern 'aspnet_isapi\.dll|aspnet_filter\.dll|webengine4\.dll|ManagedEngine|ManagedPipelineHandler' -Quiet) { $aspnetInIis = $true }
             } catch { }
         }
     }
@@ -277,10 +279,10 @@ function Invoke-NemesIISCheck {
     }
 
     $exit = $verdict.ExitCode
-    if ($AlertWhenNotExposed -and $verdict.Status -eq 'NOT_EXPOSED' -and $verdict.ContainsKey('FrameworkUnpatched')) { $exit = 1 }
+    if ($AlertWhenNotExposed -and $verdict.Status -eq 'NOT_EXPOSED' -and $verdict.ContainsKey('FrameworkNote')) { $exit = 1 }
 
     $summary = "NemesIIS CVE-2026-142748: $($verdict.Status)"
-    if ($verdict.Status -eq 'NOT_EXPOSED' -and $verdict.ContainsKey('FrameworkUnpatched')) { $summary += ' (framework unpatched)' }
+    if ($verdict.Status -eq 'NOT_EXPOSED' -and $verdict.ContainsKey('FrameworkNote')) { $summary += " ($($verdict.FrameworkNote))" }
     if ($facts) {
         $summary += " | " + (($facts.Components | ForEach-Object { "$($_.Branch)=$($_.Version)" }) -join ' ')
     }
@@ -298,7 +300,9 @@ function Invoke-NemesIISCheck {
 
     if ($env:UDF -match '^\d+$' -and [int]$env:UDF -ge 1 -and [int]$env:UDF -le 30) {
         try {
-            $udfValue = $(if ($summary.Length -gt 255) { $summary.Substring(0, 255) } else { $summary })
+            # Written in the process's own registry view on purpose (unlike the 64-bit reads
+            # above): this matches Datto's REG ADD examples, so the agent reads back the same view.
+            $udfValue =$(if ($summary.Length -gt 255) { $summary.Substring(0, 255) } else { $summary })
             if (-not (Test-Path 'HKLM:\SOFTWARE\CentraStage')) { New-Item -Path 'HKLM:\SOFTWARE\CentraStage' | Out-Null }
             Set-ItemProperty -Path 'HKLM:\SOFTWARE\CentraStage' -Name ("Custom" + [int]$env:UDF) -Value $udfValue -ErrorAction Stop
         } catch {
