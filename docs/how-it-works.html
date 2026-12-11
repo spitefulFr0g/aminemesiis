@@ -146,14 +146,14 @@ ol.rules{padding-left:1.4em}ol.rules li{margin-bottom:10px}
   <h2>3. How it decides</h2>
   <p>The rules are checked in this order, and the first one that matches sets the status.</p>
   <ol class="rules">
-    <li><b>No System.Web found at all.</b> If IIS has ASP.NET registered, that's a contradiction, so <span class="pill alert">UNKNOWN</span>. Otherwise ASP.NET isn't installed: <span class="pill fine">NOT_EXPOSED</span>.</li>
-    <li>Each installed branch is compared with the fixed build for this Windows build. A branch is <i>unpatched</i> if it's below the fixed build, out of support, or on a Windows build with no fix. It is <i>unknown</i> if Microsoft lists no fixed build for that branch on this OS.</li>
+    <li><b>No System.Web found at all.</b> If IIS has ASP.NET registered, that's a contradiction, so <span class="pill alert">UNKNOWN</span>. Otherwise ASP.NET isn't installed: <span class="pill fine">ASPNET_NOT_INSTALLED</span>.</li>
+    <li>Each installed branch is compared with the fixed build for this Windows build. A branch is <i>unpatched</i> if it's below the fixed build, out of support, or on a Windows build with no fix. If Microsoft lists no fixed build for that branch on this OS (for example 4.8 on Server 2025), the branch is compared with the highest fixed build Microsoft lists for it on any OS. That can only lean toward "unpatched", never toward a false "patched".</li>
     <li><b>Everything patched</b> → <span class="pill fine">PATCHED</span>, whatever the IIS state.</li>
-    <li><b>Not exposed</b> (no IIS with ASP.NET) → <span class="pill fine">NOT_EXPOSED</span>, with "(framework unpatched)" or "(framework state unknown)" added. It alerts only if <code>AlertWhenNotExposed=true</code>.</li>
-    <li><b>Exposed, on a Windows build with no fix</b> → <span class="pill alert">NO_PATCH_AVAILABLE</span>.</li>
+    <li><b>Windows build with no fix</b> → <span class="pill alert">NO_PATCH_AVAILABLE</span>, or <span class="pill alert">NO_PATCH_AVAILABLE (NOT_EXPOSED)</span> without IIS.</li>
+    <li><b>Unpatched, no IIS with ASP.NET</b> → <span class="pill alert">PATCH_REQUIRED (NOT_EXPOSED)</span>. It can't be reached through IIS today, but it is exposed as soon as IIS is added, and ASP.NET hosted outside IIS may already be reachable. Patch now.</li>
     <li><b>Exposed, unpatched, a December KB installed and a reboot pending</b> → <span class="pill alert">REBOOT_REQUIRED</span>.</li>
     <li><b>Exposed and unpatched</b> → <span class="pill alert">VULNERABLE</span>.</li>
-    <li>Anything left over, such as a branch with no published fixed build → <span class="pill alert">UNKNOWN</span>.</li>
+    <li>Anything left over → <span class="pill alert">UNKNOWN</span>.</li>
   </ol>
   <p>Two design choices follow from this. A pending reboot alone never turns VULNERABLE into REBOOT_REQUIRED, because Windows often has a reboot pending for unrelated reasons. And when the script can't tell, it alerts rather than passing.</p>
 </div>
@@ -162,7 +162,7 @@ ol.rules{padding-left:1.4em}ol.rules li{margin-bottom:10px}
   <h2>4. Reading the output</h2>
   <p>This is real output from a test machine (Windows 11 26H2, no IIS), with notes on what each part means.</p>
   <div class="codebox"><button class="copy" type="button">Copy</button><pre><code>&lt;-Start Result-&gt;
-STATUS=NOT_EXPOSED (framework unpatched) | 4.8.1=4.8.10002.0 3.5=2.0.50727.9183 | NemesIIS CVE-2026-142748
+STATUS=PATCH_REQUIRED (NOT_EXPOSED) | 4.8.1=4.8.10002.0 3.5=2.0.50727.9183 | NemesIIS CVE-2026-142748
 &lt;-End Result-&gt;
 &lt;-Start Diagnostic-&gt;
 Host: SERVER01 | Windows 10 Pro (build 26300) | .NET 4 Release 534296
@@ -171,8 +171,9 @@ IIS (W3SVC) present: False | ASP.NET registered in IIS: False
  - 3.5 System.Web 2.0.50727.9183 &lt;  fixed 2.0.50727.9192: NOT patched.
  - None of the December 2026 KBs (KB5137299) are listed as installed (...)
  - A reboot is pending.
- - IIS with ASP.NET is not installed: not reachable over HTTP.
- - Not exposed, but framework unpatched. Patch at the next window.
+ - IIS with ASP.NET is not installed: not reachable through IIS today.
+ - The .NET Framework is unpatched. Patch now: the server becomes exposed as soon as IIS is added, and ASP.NET hosted outside IIS (e.g. SSRS on HTTP.sys) may already be reachable.
+ - Install KB5137299 (or a later .NET Framework cumulative update) and reboot.
 &lt;-End Diagnostic-&gt;</code></pre></div>
   <table class="stack">
     <thead><tr><th>Part</th><th>What it tells you</th></tr></thead>
@@ -181,12 +182,12 @@ IIS (W3SVC) present: False | ASP.NET registered in IIS: False
       <tr><td>Host line</td><td>Windows edition and build. "Windows 10 Pro" on build 26300 is normal: Windows 11 still reports that product name in the registry.</td></tr>
       <tr><td><code>&lt;</code> / <code>&gt;=</code> lines</td><td>The comparison for each branch: the version found and the fixed build it was checked against.</td></tr>
       <tr><td>KB line</td><td>Whether the expected December KBs are installed. Being missing doesn't mean unpatched if a later update raised the version.</td></tr>
-      <tr><td>Last line</td><td>What to do next.</td></tr>
+      <tr><td>Last lines</td><td>What to do next.</td></tr>
     </tbody>
   </table>
   <h3>Exit codes and Datto</h3>
-  <p><b>Exit 0</b> (<span class="pill fine">PATCHED</span>, <span class="pill fine">NOT_EXPOSED</span>) is a successful job and a healthy monitor. <b>Exit 1</b> (every other status) shows as a failed job and raises a monitor alert. A failed job here means "action needed", not that the script broke.</p>
-  <p>If the <code>UDF</code> variable is a number from 1 to 300, the <code>STATUS=</code> text, cut to 255 characters, is written to <code>HKLM\SOFTWARE\CentraStage\Custom&lt;N&gt;</code>. The agent uploads it and then deletes the value. This is the script's only write.</p>
+  <p><b>Exit 0</b> (<span class="pill fine">PATCHED</span>, <span class="pill fine">ASPNET_NOT_INSTALLED</span>) is a successful job and a healthy monitor. <b>Exit 1</b> (every other status) shows as a failed job and raises a monitor alert. A failed job here means "action needed", not that the script broke.</p>
+  <p>If the <code>UDF</code> variable is a number from 1 to 300, the <code>STATUS=</code> text, cut to 255 characters, is written to <code>HKLM\SOFTWARE\CentraStage\Custom&lt;N&gt;</code>. The agent uploads it and then deletes the value. This is the script's only write. It never patches, reboots or changes anything else on the server.</p>
 </div>
 
 <div class="panel" id="verify">
@@ -217,7 +218,7 @@ Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servi
     <thead><tr><th>Case</th><th>What happens</th></tr></thead>
     <tbody>
       <tr><td>Server 2012 / 2012 R2 with IIS</td><td>Reported as <span class="pill alert">NO_PATCH_AVAILABLE</span>. Microsoft has no fix. Upgrade, isolate the server, or restrict HTTP access to trusted IPs.</td></tr>
-      <tr><td>ASP.NET without IIS (SSRS on HTTP.sys)</td><td>Reported as NOT_EXPOSED because the check looks at IIS. Set <code>AlertWhenNotExposed=true</code> to flag these too.</td></tr>
+      <tr><td>ASP.NET without IIS (SSRS on HTTP.sys)</td><td>The check looks at IIS, so it doesn't say whether these apps are reachable. If the framework is unpatched, the server still alerts as <span class="pill alert">PATCH_REQUIRED (NOT_EXPOSED)</span>.</td></tr>
       <tr><td>PowerShell 2.0 (2008 R2)</td><td>The script fails and reports UNKNOWN. That OS has no fix anyway.</td></tr>
       <tr><td>Patched but not rebooted</td><td>Windows can't replace a System.Web.dll that is in use, so the old version stays until the reboot. The server can't show PATCHED early.</td></tr>
       <tr><td>Already compromised</td><td>Not checked. A server can be PATCHED and still have been breached before the patch. On exposed servers, look for <code>w3wp.exe</code> starting <code>cmd.exe</code> or <code>powershell.exe</code>, and for new files in web folders. Rotate ASP.NET machine keys after patching.</td></tr>
