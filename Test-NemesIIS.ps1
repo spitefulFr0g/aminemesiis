@@ -188,7 +188,7 @@ function Get-NemesIISVerdict {
         $details.Add('Upgrade the OS, or isolate the server / restrict HTTP access to trusted IPs.')
         return @{ Status = 'NO_PATCH_AVAILABLE'; ExitCode = 1; Details = $details.ToArray() }
     }
-    $rebootFinishes = $Facts.RebootPending -and $present.Count -gt 0
+    $rebootFinishes = $Facts.RebootPending -and $present.Count -gt 0 -and $kbFixes
     $action = $(if ($rebootFinishes) { 'Reboot to finish installing the update, then run this check again.' }
                 elseif ($kbFixes) { "Install $($os.KBs -join ' / ') (or a later .NET Framework cumulative update) and reboot." }
                 else { 'No update for this Windows build fixes the installed .NET version: follow the step above.' })

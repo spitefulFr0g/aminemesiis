@@ -52,6 +52,7 @@ Assert-Verdict '2025 4.8 (unlisted) below, IIS'     (F 26100 $true  @((C '4.8' '
 Assert-Verdict '2025 4.8 (unlisted) at fix, no IIS' (F 26100 $false @((C '4.8' '4.8.4813.0'))) 'PATCHED' 0
 Assert-Verdict '2025 4.8 (unlisted) below, no IIS'  (F 26100 $false @((C '4.8' '4.8.4800.0'))) 'PATCH_REQUIRED (NOT_EXPOSED)' 1
 Assert-Verdict '2016 4.8.1 (unlisted) uses highest' (F 14393 $true  @((C '4.8.1' '4.8.9366.0'))) 'VULNERABLE' 1
+Assert-Verdict '2025 4.8 (unlisted) KB + reboot, IIS' (F 26100 $true @((C '4.8' '4.8.4800.0')) $true @('KB5137282')) 'VULNERABLE' 1
 $d = (Get-NemesIISVerdict (F 26100 $false @((C '4.8' '4.8.4800.0')))).Details -join "`n"
 if ($d -match '\(4\.8\.1\) and install' -and $d -notmatch 'Install KB') { Write-Output 'PASS  unlisted branch: move-to advice, no KB advice' }
 else { $script:failures++; Write-Output "FAIL  unlisted branch advice:`n$d" }
