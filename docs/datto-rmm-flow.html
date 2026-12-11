@@ -153,7 +153,7 @@ code{font:14px ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
       <li><b>Add variables (optional).</b> <code>UDF</code> as a string such as <code>12</code> (1-300), and <code>AlertWhenNotExposed</code> as a boolean. Datto passes them in as environment variables, which the script reads.</li>
       <li><b>Name the UDF.</b> In Setup → Global Settings → User-Defined Fields, name the field you picked (for example "NemesIIS") and keep it as Text.</li>
       <li><b>Run a quick job on one IIS server first.</b> Check that the stdout shows the status line and that the UDF column fills in. This is the one part not yet tested live.</li>
-      <li><b>Roll out.</b> Schedule the job daily against a filter of your Windows servers, or attach the monitor to a policy. Sort or filter the device list by the UDF column to see who is still exposed.</li>
+      <li><b>Roll out.</b> Schedule the job daily against a filter of your Windows servers, or attach the monitor to a policy. The UDF value starts with the status (for example <code>VULNERABLE | 4.8=… | NemesIIS CVE-2026-142748</code>), so sorting the device list by the UDF column groups servers by status.</li>
     </ol>
   </div>
   <div class="panel">

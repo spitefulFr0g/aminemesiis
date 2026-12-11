@@ -177,7 +177,7 @@ IIS (W3SVC) present: False | ASP.NET registered in IIS: False
   <table class="stack">
     <thead><tr><th>Part</th><th>What it tells you</th></tr></thead>
     <tbody>
-      <tr><td><code>STATUS=</code> line</td><td>The answer, plus each branch and the version found. This line goes to the Datto monitor alert and the UDF.</td></tr>
+      <tr><td><code>STATUS=</code> line</td><td>The status first, then each branch and the version found, then the CVE label. Status first means a narrow UDF column still shows it, and sorting the column groups servers by status. This line goes to the Datto monitor alert and the UDF.</td></tr>
       <tr><td>Host line</td><td>Windows edition and build. "Windows 10 Pro" on build 26300 is normal: Windows 11 still reports that product name in the registry.</td></tr>
       <tr><td><code>&lt;</code> / <code>&gt;=</code> lines</td><td>The comparison for each branch: the version found and the fixed build it was checked against.</td></tr>
       <tr><td>KB line</td><td>Whether the expected December KBs are installed. Being missing doesn't mean unpatched if a later update raised the version.</td></tr>

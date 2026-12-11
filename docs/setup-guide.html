@@ -120,7 +120,11 @@ script and run:</p>
 echo &quot;exit code: $LASTEXITCODE&quot;
 </code></pre>
 <p>You should see a <code>STATUS=</code> line between <code>&lt;-Start Result-&gt;</code> and <code>&lt;-End Result-&gt;</code>, followed by
-the detail lines. Datto runs components as <code>NT AUTHORITY\SYSTEM</code>. To check the result as
+the detail lines. The line starts with the status, then each .NET version found, then the
+CVE label:</p>
+<pre><code class="language-text">STATUS=NOT_EXPOSED (framework unpatched) | 4.8=4.8.4805.0 | NemesIIS CVE-2026-142748
+</code></pre>
+<p>The same text, without <code>STATUS=</code>, goes to the UDF and to monitor alerts. Datto runs components as <code>NT AUTHORITY\SYSTEM</code>. To check the result as
 SYSTEM too, use <code>psexec -s -i powershell.exe</code> and run the same command.</p>
 <h3 id="step-2-pick-and-name-a-udf-optional-but-recommended">Step 2: Pick and name a UDF (optional, but recommended)</h3>
 <p>A UDF puts the status in a column of the device list, so you can sort and filter every
@@ -222,8 +226,10 @@ policy again so devices get the new version.</li>
 and attaches the diagnostic lines, and on exit 0 it shows the status as the last result.</p>
 <h3 id="step-7-use-the-results">Step 7: Use the results</h3>
 <ul>
-<li><p><strong>Device list:</strong> add your UDF column, for example <code>NemesIIS</code>. Sort or filter on it for
-<code>VULNERABLE</code>, <code>REBOOT_REQUIRED</code> or <code>NO_PATCH_AVAILABLE</code> to get your work list.</p>
+<li><p><strong>Device list:</strong> add your UDF column, for example <code>NemesIIS</code>. The value starts with the
+status, so the status stays visible in a narrow column and sorting groups servers by
+status. Filter on <code>VULNERABLE</code>, <code>REBOOT_REQUIRED</code> or <code>NO_PATCH_AVAILABLE</code> to get your
+work list.</p>
 </li>
 <li><p><strong>Patching:</strong> approve the KB named in each server's output in your patch policy, or run
 Windows Update. Microsoft lists one per Windows and .NET version:</p>
@@ -254,6 +260,10 @@ Windows Update. Microsoft lists one per Windows and .NET version:</p>
 <tr>
 <td>UDF shows &quot;invalid&quot;</td>
 <td>The UDF is typed as something other than Text. Change it to Text</td>
+</tr>
+<tr>
+<td>UDF still starts with <code>NemesIIS CVE-2026-142748:</code></td>
+<td>The component has the old script. Paste the current <code>Test-NemesIIS.ps1</code> into the job and monitor components, push the monitor policy again, and re-run</td>
 </tr>
 <tr>
 <td><code>UNKNOWN</code> with &quot;no System.Web.dll found&quot;</td>

@@ -62,7 +62,14 @@ echo "exit code: $LASTEXITCODE"
 ```
 
 You should see a `STATUS=` line between `<-Start Result->` and `<-End Result->`, followed by
-the detail lines. Datto runs components as `NT AUTHORITY\SYSTEM`. To check the result as
+the detail lines. The line starts with the status, then each .NET version found, then the
+CVE label:
+
+```text
+STATUS=NOT_EXPOSED (framework unpatched) | 4.8=4.8.4805.0 | NemesIIS CVE-2026-142748
+```
+
+The same text, without `STATUS=`, goes to the UDF and to monitor alerts. Datto runs components as `NT AUTHORITY\SYSTEM`. To check the result as
 SYSTEM too, use `psexec -s -i powershell.exe` and run the same command.
 
 ### Step 2: Pick and name a UDF (optional, but recommended)
@@ -143,8 +150,10 @@ and attaches the diagnostic lines, and on exit 0 it shows the status as the last
 
 ### Step 7: Use the results
 
-- **Device list:** add your UDF column, for example `NemesIIS`. Sort or filter on it for
-  `VULNERABLE`, `REBOOT_REQUIRED` or `NO_PATCH_AVAILABLE` to get your work list.
+- **Device list:** add your UDF column, for example `NemesIIS`. The value starts with the
+  status, so the status stays visible in a narrow column and sorting groups servers by
+  status. Filter on `VULNERABLE`, `REBOOT_REQUIRED` or `NO_PATCH_AVAILABLE` to get your
+  work list.
 - **Patching:** approve the KB named in each server's output in your patch policy, or run
   Windows Update. Microsoft lists one per Windows and .NET version:
   - Server 2016: `KB5137295` (4.8) or `KB5134786` (4.6.2 to 4.7.2)
@@ -161,6 +170,7 @@ and attaches the diagnostic lines, and on exit 0 it shows the status as the last
 | --- | --- |
 | UDF stays empty | Monitoring is suspended on the device (the agent sends no UDF data then), `UDF` isn't set or isn't a number from 1 to 300, or the agent hasn't checked in yet |
 | UDF shows "invalid" | The UDF is typed as something other than Text. Change it to Text |
+| UDF still starts with `NemesIIS CVE-2026-142748:` | The component has the old script. Paste the current `Test-NemesIIS.ps1` into the job and monitor components, push the monitor policy again, and re-run |
 | `UNKNOWN` with "no System.Web.dll found" | ASP.NET is registered in IIS but its files are missing. Repair .NET Framework, then check by hand |
 | `UNKNOWN` on an old server | PowerShell 2.0 (Server 2008 R2). That OS is unsupported and has no fix |
 | `NO_PATCH_AVAILABLE` | Server 2012 / 2012 R2, or a Windows build Microsoft lists no fix for. Upgrade, or isolate the server |
