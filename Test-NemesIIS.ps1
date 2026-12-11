@@ -1,0 +1,317 @@
+<#
+.SYNOPSIS
+    Checks whether this Windows host is vulnerable to NemesIIS (CVE-2026-142748)
+    or has the December 2026 .NET Framework fix installed. Built for Datto RMM.
+
+.DESCRIPTION
+    NemesIIS is an unauthenticated RCE in classic ASP.NET (.NET Framework 3.5 and
+    4.6.2 - 4.8.1) reachable through IIS. Microsoft fixed it on 2026-12-08.
+
+    The script compares the file version of the System.Web.dll that IIS loads
+    (the GAC copy) with the fixed build numbers Microsoft publishes for this
+    CVE in the Security Update Guide, per Windows build and .NET branch. The
+    file version is the source of truth: it is still correct after later
+    cumulative updates supersede the December KBs. Installed KBs and a pending
+    reboot are reported as supporting evidence.
+
+    Statuses (exit code in brackets):
+      PATCHED            [0] Every installed .NET Framework branch is at or above the fixed build.
+      NOT_EXPOSED        [0] IIS with ASP.NET is not installed, so the flaw is not reachable over
+                             HTTP. The framework patch state is still reported. Use
+                             -AlertWhenNotExposed to alert on an unpatched framework anyway.
+      VULNERABLE         [1] IIS with ASP.NET is installed and a .NET branch is below the fixed build.
+      REBOOT_REQUIRED    [1] A fixed build is staged but a reboot is pending. Still vulnerable.
+      NO_PATCH_AVAILABLE [1] IIS with ASP.NET on a Windows build Microsoft lists no fix for
+                             (for example Server 2012 R2). Upgrade, isolate or block access.
+      UNKNOWN            [1] The script could not decide. Read the detail lines.
+
+    Datto RMM:
+      * Works as a Component (job) or a Monitor component. Output is wrapped in
+        <-Start Result->/<-End Result-> so a monitor shows the status line, and
+        the full detail goes between <-Start Diagnostic->/<-End Diagnostic->.
+      * Optional component variable "UDF" (1-30): writes the status line to that
+        Datto user-defined field.
+      * Optional component variable "AlertWhenNotExposed" (true/false).
+    Runs as SYSTEM in 32-bit or 64-bit Windows PowerShell 3.0+.
+
+.NOTES
+    Fixed builds: MSRC Security Update Guide, CVE-2026-142748, release 2026-Dec.
+#>
+[CmdletBinding()]
+param(
+    [switch]$AlertWhenNotExposed
+)
+
+Set-StrictMode -Version 2
+
+# --- Fixed builds per Windows build number (MSRC, CVE-2026-142748) ------------
+# Branch keys: '3.5' = CLR 2.0 System.Web (2.0.50727.x), '4.7' = .NET 4.6.2-4.7.2,
+# '4.8' = .NET 4.8, '4.8.1' = .NET 4.8.1.
+$script:NemesIISFixes = @{
+    14393 = @{ Name = 'Windows Server 2016 / Windows 10 1607'
+               Fixed = @{ '3.5' = '2.0.50727.8990'; '4.7' = '4.7.4152.0'; '4.8' = '4.8.4813.0' }
+               KBs = @('KB5134786', 'KB5137295') }
+    17763 = @{ Name = 'Windows Server 2019 / Windows 10 1809'
+               Fixed = @{ '3.5' = '2.0.50727.9077'; '4.7' = '4.7.4152.0'; '4.8' = '4.8.4813.0' }
+               KBs = @('KB5137290', 'KB5137289') }
+    19044 = @{ Name = 'Windows 10 21H2'
+               Fixed = @{ '3.5' = '2.0.50727.9192'; '4.8' = '4.8.4813.0'; '4.8.1' = '4.8.9366.0' }
+               KBs = @('KB5137288', 'KB5137285') }
+    19045 = @{ Name = 'Windows 10 22H2'
+               Fixed = @{ '3.5' = '2.0.50727.9192'; '4.8' = '4.8.4813.0'; '4.8.1' = '4.8.9366.0' }
+               KBs = @('KB5137288', 'KB5137285') }
+    20348 = @{ Name = 'Windows Server 2022'
+               Fixed = @{ '3.5' = '2.0.50727.9192'; '4.8' = '4.8.4813.0'; '4.8.1' = '4.8.9366.0' }
+               KBs = @('KB5137287', 'KB5137284') }
+    26100 = @{ Name = 'Windows Server 2025 / Windows 11 24H2'
+               Fixed = @{ '3.5' = '2.0.50727.9192'; '4.8.1' = '4.8.9366.0' }
+               KBs = @('KB5137282') }
+    26200 = @{ Name = 'Windows 11 25H2'
+               Fixed = @{ '3.5' = '2.0.50727.9192'; '4.8.1' = '4.8.9366.0' }
+               KBs = @('KB5137282') }
+    26300 = @{ Name = 'Windows 11 26H2'
+               Fixed = @{ '3.5' = '2.0.50727.9192'; '4.8.1' = '4.8.10011.0' }
+               KBs = @('KB5137299') }
+    28000 = @{ Name = 'Windows 11 26H1'
+               Fixed = @{ '3.5' = '2.0.50727.9192'; '4.8.1' = '4.8.9366.0' }
+               KBs = @('KB5137297', 'KB5138063') }
+}
+
+function Get-NetFx4Branch {
+    # Maps the NDP\v4\Full Release DWORD to the branch key Microsoft services.
+    param([int]$Release)
+    if ($Release -ge 533320) { return '4.8.1' }
+    if ($Release -ge 528040) { return '4.8' }
+    if ($Release -ge 394802) { return '4.7' }   # 4.6.2 - 4.7.2 share one servicing branch
+    if ($Release -gt 0)      { return 'pre-4.6.2' }
+    return $null
+}
+
+function Get-NemesIISVerdict {
+    <#
+        Pure decision logic. $Facts is a hashtable:
+          OSBuild         [int]       Windows build number
+          IISAspNet       [bool]      IIS (W3SVC) present with ASP.NET registered
+          Components      [object[]]  @{ Branch; Version = [version] } per installed System.Web branch
+          RebootPending   [bool]
+          InstalledKBs    [string[]]
+        Returns @{ Status; ExitCode; Details = string[] }.
+    #>
+    param([hashtable]$Facts)
+
+    $details = New-Object System.Collections.Generic.List[string]
+    $os = $script:NemesIISFixes[[int]$Facts.OSBuild]
+
+    if (-not $Facts.Components -or @($Facts.Components).Count -eq 0) {
+        $details.Add('No .NET Framework System.Web.dll found: ASP.NET is not installed.')
+        return @{ Status = 'NOT_EXPOSED'; ExitCode = 0; Details = $details.ToArray() }
+    }
+
+    $unpatched = @()
+    $unknown = @()
+    foreach ($c in @($Facts.Components)) {
+        if ($null -eq $os) {
+            $details.Add(("{0} System.Web {1}: no Microsoft fix listed for Windows build {2}." -f $c.Branch, $c.Version, $Facts.OSBuild))
+            $unpatched += $c
+            continue
+        }
+        if ($c.Branch -eq 'pre-4.6.2') {
+            $details.Add(("4.x System.Web {0}: .NET Framework older than 4.6.2 is out of support; install 4.8/4.8.1 and the December 2026 update." -f $c.Version))
+            $unpatched += $c
+            continue
+        }
+        $fixedStr = $os.Fixed[$c.Branch]
+        if (-not $fixedStr) {
+            $details.Add(("{0} System.Web {1}: no fixed build published for branch {0} on {2}." -f $c.Branch, $c.Version, $os.Name))
+            $unknown += $c
+            continue
+        }
+        $fixed = [version]$fixedStr
+        if ($c.Version -ge $fixed) {
+            $details.Add(("{0} System.Web {1} >= fixed {2}: patched." -f $c.Branch, $c.Version, $fixed))
+        } else {
+            $details.Add(("{0} System.Web {1} <  fixed {2}: NOT patched." -f $c.Branch, $c.Version, $fixed))
+            $unpatched += $c
+        }
+    }
+
+    if ($os) {
+        $present = @($os.KBs | Where-Object { @($Facts.InstalledKBs) -contains $_ })
+        if ($present.Count -gt 0) { $details.Add("December 2026 KB(s) installed: $($present -join ', ').") }
+        else { $details.Add("None of the December 2026 KBs ($($os.KBs -join ', ')) are listed as installed (a later cumulative update also counts if the build check passes).") }
+    }
+    if ($Facts.RebootPending) { $details.Add('A reboot is pending.') }
+    $details.Add($(if ($Facts.IISAspNet) { 'IIS with ASP.NET is installed: exposed over HTTP.' } else { 'IIS with ASP.NET is not installed: not reachable over HTTP.' }))
+
+    if ($unpatched.Count -eq 0 -and $unknown.Count -eq 0) {
+        return @{ Status = 'PATCHED'; ExitCode = 0; Details = $details.ToArray() }
+    }
+    if (-not $Facts.IISAspNet) {
+        $state = $(if ($unpatched.Count -gt 0) { 'framework unpatched' } else { 'framework state unknown' })
+        $details.Add("Not exposed, but $state. Patch at the next window.")
+        return @{ Status = 'NOT_EXPOSED'; ExitCode = 0; Details = $details.ToArray(); FrameworkUnpatched = $true }
+    }
+    if ($null -eq $os) {
+        $details.Add('Upgrade the OS, or isolate the server / restrict HTTP access to trusted IPs.')
+        return @{ Status = 'NO_PATCH_AVAILABLE'; ExitCode = 1; Details = $details.ToArray() }
+    }
+    if ($unpatched.Count -gt 0) {
+        if ($Facts.RebootPending) {
+            $details.Add('Reboot to finish installing the update, then run this check again.')
+            return @{ Status = 'REBOOT_REQUIRED'; ExitCode = 1; Details = $details.ToArray() }
+        }
+        $details.Add("Install $($os.KBs -join ' / ') (or a later .NET Framework cumulative update) and reboot.")
+        return @{ Status = 'VULNERABLE'; ExitCode = 1; Details = $details.ToArray() }
+    }
+    return @{ Status = 'UNKNOWN'; ExitCode = 1; Details = $details.ToArray() }
+}
+
+# --- Fact collection ---------------------------------------------------------
+
+function Get-RegValue64 {
+    # Reads HKLM from the 64-bit registry view even when the Datto agent runs 32-bit PowerShell.
+    # With -KeyOnly, returns $true when the key exists.
+    param([string]$Path, [string]$Name, [switch]$KeyOnly)
+    try {
+        $view = $(if ([Environment]::Is64BitOperatingSystem) { [Microsoft.Win32.RegistryView]::Registry64 } else { [Microsoft.Win32.RegistryView]::Default })
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $view)
+        $key = $base.OpenSubKey($Path)
+        if ($null -eq $key) { return $null }
+        try {
+            if ($KeyOnly) { return $true }
+            return $key.GetValue($Name)
+        } finally { $key.Close() }
+    } catch { return $null }
+}
+
+function Get-FileVersionObject {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $vi = (Get-Item -LiteralPath $Path).VersionInfo
+    return New-Object Version $vi.FileMajorPart, $vi.FileMinorPart, $vi.FileBuildPart, $vi.FilePrivatePart
+}
+
+function Get-LowestSystemWebVersion {
+    # IIS loads System.Web from the GAC; check both bitnesses and keep the lowest version.
+    param([string[]]$Paths)
+    $lowest = $null
+    foreach ($p in $Paths) {
+        $v = Get-FileVersionObject $p
+        if ($v -and ($null -eq $lowest -or $v -lt $lowest)) { $lowest = $v }
+    }
+    return $lowest
+}
+
+function Get-NemesIISFacts {
+    $win = $env:windir
+    $osBuild = [int](Get-RegValue64 'SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'CurrentBuildNumber')
+    if (-not $osBuild) { $osBuild = [Environment]::OSVersion.Version.Build }
+
+    $components = @()
+
+    $v4 = Get-LowestSystemWebVersion @(
+        "$win\Microsoft.NET\assembly\GAC_64\System.Web\v4.0_4.0.0.0__b03f5f7f11d50a3a\System.Web.dll",
+        "$win\Microsoft.NET\assembly\GAC_32\System.Web\v4.0_4.0.0.0__b03f5f7f11d50a3a\System.Web.dll")
+    $release = Get-RegValue64 'SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' 'Release'
+    if ($v4) {
+        $branch = Get-NetFx4Branch ([int]$release)
+        if (-not $branch) {
+            # No Release value: infer the branch from the file version itself.
+            $branch = $(if ($v4.Minor -ge 8 -and $v4.Build -ge 9000) { '4.8.1' } elseif ($v4.Minor -ge 8) { '4.8' } else { '4.7' })
+        }
+        $components += @{ Branch = $branch; Version = $v4 }
+    }
+
+    $v2 = Get-LowestSystemWebVersion @(
+        "$win\assembly\GAC_64\System.Web\2.0.0.0__b03f5f7f11d50a3a\System.Web.dll",
+        "$win\assembly\GAC_32\System.Web\2.0.0.0__b03f5f7f11d50a3a\System.Web.dll")
+    if ($v2) { $components += @{ Branch = '3.5'; Version = $v2 } }
+
+    # IIS + ASP.NET: W3SVC present and ASP.NET registered with IIS.
+    $iis = $null -ne (Get-Service -Name W3SVC -ErrorAction SilentlyContinue)
+    $aspnetInIis = $false
+    if ($iis) {
+        foreach ($n in @('ASPNET45', 'ASPNET')) {
+            if ((Get-RegValue64 'SOFTWARE\Microsoft\InetStp\Components' $n) -eq 1) { $aspnetInIis = $true }
+        }
+        $sys32 = $(if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { "$win\Sysnative" } else { "$win\System32" })
+        $appHost = "$sys32\inetsrv\config\applicationHost.config"
+        if (-not $aspnetInIis -and (Test-Path -LiteralPath $appHost)) {
+            try {
+                if (Select-String -LiteralPath $appHost -Pattern 'aspnet_isapi\.dll|aspnet_filter\.dll|ManagedPipelineHandler' -Quiet) { $aspnetInIis = $true }
+            } catch { }
+        }
+    }
+
+    $reboot = $false
+    if (Get-RegValue64 'SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending' -KeyOnly) { $reboot = $true }
+    if (Get-RegValue64 'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired' -KeyOnly) { $reboot = $true }
+    if (Get-RegValue64 'SYSTEM\CurrentControlSet\Control\Session Manager' 'PendingFileRenameOperations') { $reboot = $true }
+
+    $kbs = @()
+    try { $kbs = @(Get-HotFix -ErrorAction Stop | ForEach-Object { $_.HotFixID }) } catch { }
+
+    return @{
+        OSBuild       = $osBuild
+        OSCaption     = (Get-RegValue64 'SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'ProductName')
+        NetFxRelease  = $release
+        IIS           = $iis
+        IISAspNet     = ($iis -and $aspnetInIis)
+        Components    = $components
+        RebootPending = $reboot
+        InstalledKBs  = $kbs
+    }
+}
+
+function Invoke-NemesIISCheck {
+    param([switch]$AlertWhenNotExposed)
+
+    if ($env:AlertWhenNotExposed -match '^(?i:true|1|yes)$') { $AlertWhenNotExposed = $true }
+
+    try {
+        $facts = Get-NemesIISFacts
+        $verdict = Get-NemesIISVerdict $facts
+    } catch {
+        $facts = $null
+        $verdict = @{ Status = 'UNKNOWN'; ExitCode = 1; Details = @("Check failed: $($_.Exception.Message)") }
+    }
+
+    $exit = $verdict.ExitCode
+    if ($AlertWhenNotExposed -and $verdict.Status -eq 'NOT_EXPOSED' -and $verdict.ContainsKey('FrameworkUnpatched')) { $exit = 1 }
+
+    $summary = "NemesIIS CVE-2026-142748: $($verdict.Status)"
+    if ($verdict.Status -eq 'NOT_EXPOSED' -and $verdict.ContainsKey('FrameworkUnpatched')) { $summary += ' (framework unpatched)' }
+    if ($facts) {
+        $summary += " | " + (($facts.Components | ForEach-Object { "$($_.Branch)=$($_.Version)" }) -join ' ')
+    }
+
+    Write-Output '<-Start Result->'
+    Write-Output "Status=$summary"
+    Write-Output '<-End Result->'
+    Write-Output '<-Start Diagnostic->'
+    if ($facts) {
+        Write-Output ("Host: {0} | {1} (build {2}) | .NET 4 Release {3}" -f $env:COMPUTERNAME, $facts.OSCaption, $facts.OSBuild, $facts.NetFxRelease)
+        Write-Output ("IIS (W3SVC) present: {0} | ASP.NET registered in IIS: {1}" -f $facts.IIS, $facts.IISAspNet)
+    }
+    foreach ($d in $verdict.Details) { Write-Output " - $d" }
+    Write-Output '<-End Diagnostic->'
+
+    if ($env:UDF -match '^\d+$' -and [int]$env:UDF -ge 1 -and [int]$env:UDF -le 30) {
+        try {
+            $udfValue = $(if ($summary.Length -gt 255) { $summary.Substring(0, 255) } else { $summary })
+            if (-not (Test-Path 'HKLM:\SOFTWARE\CentraStage')) { New-Item -Path 'HKLM:\SOFTWARE\CentraStage' | Out-Null }
+            Set-ItemProperty -Path 'HKLM:\SOFTWARE\CentraStage' -Name ("Custom" + [int]$env:UDF) -Value $udfValue -ErrorAction Stop
+        } catch {
+            Write-Output "Could not write UDF $($env:UDF): $($_.Exception.Message)"
+        }
+    }
+
+    $script:NemesIISExitCode = $exit
+}
+
+# Run unless dot-sourced (the tests dot-source this file to reach the functions).
+if ($MyInvocation.InvocationName -ne '.') {
+    $script:NemesIISExitCode = 1
+    Invoke-NemesIISCheck -AlertWhenNotExposed:$AlertWhenNotExposed
+    exit $script:NemesIISExitCode
+}
