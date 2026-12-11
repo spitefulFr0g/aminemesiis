@@ -301,8 +301,8 @@ function Invoke-NemesIISCheck {
     if ($env:UDF -match '^\d+$' -and [int]$env:UDF -ge 1 -and [int]$env:UDF -le 30) {
         try {
             # Written in the process's own registry view on purpose (unlike the 64-bit reads
-            # above): this matches Datto's REG ADD examples, so the agent reads back the same view.
-            $udfValue =$(if ($summary.Length -gt 255) { $summary.Substring(0, 255) } else { $summary })
+            # above): intended to match the view Datto's REG ADD examples write to (not verified live).
+            $udfValue = $(if ($summary.Length -gt 255) { $summary.Substring(0, 255) } else { $summary })
             if (-not (Test-Path 'HKLM:\SOFTWARE\CentraStage')) { New-Item -Path 'HKLM:\SOFTWARE\CentraStage' | Out-Null }
             Set-ItemProperty -Path 'HKLM:\SOFTWARE\CentraStage' -Name ("Custom" + [int]$env:UDF) -Value $udfValue -ErrorAction Stop
         } catch {
