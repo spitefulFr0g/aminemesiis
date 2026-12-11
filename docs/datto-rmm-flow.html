@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NemesIIS check in Datto RMM</title>
+<meta name="claude:search" content="An explainer showing how a PowerShell check for the NemesIIS IIS/ASP.NET vulnerability (CVE-2026-142748) runs through an RMM agent. It has a flow diagram from component to device to result, a decision chart of how the script picks a status, sample job output for each status, and setup steps. Styled like a ruled planning-office sheet.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: plain, operational, a runbook sheet an MSP tech pins next to the console.
+   IDEA: a ruled planning-office sheet: one big route diagram, then the decision table.
+   PICTURE: the route from Datto component → agent on the server → script checks → verdict → alert/UDF.
+   COLOUR and TYPE: stone ground, black ink, brick accent for "alert", white panels; Schibsted Grotesk.
+   LAYOUT: title, route diagram full width, decision chart beside status table, sample output tabs, setup steps. */
+:root{color-scheme:light dark;
+  --bg:light-dark(#e7e4df,#171513);--panel:light-dark(#ffffff,#221f1c);--ink:light-dark(#141210,#ece8e2);
+  --mute:light-dark(#5d5750,#a59d93);--rule:light-dark(#c9c3ba,#3a3530);--brick:light-dark(#c8371e,#ff6a4d);
+  --ok:light-dark(#2f6b3a,#7cc48a);--code:light-dark(#141210,#0d0c0b);--codeink:#e9e4dc}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,64px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,50px);line-height:1.05;margin:0 0 12px;text-wrap:balance;font-weight:700}
+h2{font-size:26px;line-height:1.15;margin:0 0 14px;text-wrap:balance}
+p{max-width:68ch;margin:0 0 12px}
+.lede{font-size:18px;color:var(--mute)}
+.panel{background:var(--panel);border:1px solid var(--rule);padding:clamp(16px,2.5vw,28px)}
+figure{margin:0}figcaption{font-size:14px;color:var(--mute);margin-top:10px}
+svg{display:block;width:100%;height:auto}
+.route text{font:13px "Schibsted Grotesk",sans-serif;fill:currentColor}
+.route .t{font-weight:700;font-size:14px}
+.route .s{fill:var(--mute)}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;align-items:start}
+@media(max-width:900px){.grid2{grid-template-columns:minmax(0,1fr)}}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:500;color:var(--mute);font-size:14px}
+td.x{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pill{display:inline-block;font-weight:700;font-size:13px;padding:2px 8px;border:1.5px solid currentColor;white-space:nowrap}
+.alert{color:var(--brick)}.fine{color:var(--ok)}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.tabs button{font:500 14px "Schibsted Grotesk",sans-serif;min-height:44px;padding:0 14px;background:transparent;color:var(--ink);border:1px solid var(--rule);cursor:pointer}
+.tabs button[aria-selected=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.tabs button:focus-visible,.copy:focus-visible{outline:3px solid var(--brick);outline-offset:2px}
+pre{background:var(--code);color:var(--codeink);padding:16px;margin:0;font:13px/1.5 ui-monospace,Consolas,monospace;overflow-x:auto;white-space:pre}
+.bar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;font-size:14px;color:var(--mute);margin:10px 0 6px}
+.copy{font:500 14px "Schibsted Grotesk",sans-serif;min-height:44px;padding:0 14px;background:var(--panel);color:var(--ink);border:1px solid var(--rule);cursor:pointer}
+ol.steps{padding-left:1.3em;margin:0}ol.steps li{margin:0 0 12px;max-width:72ch}
+code{font:14px ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+.note{font-size:14px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:no-preference){.flow{stroke-dasharray:6 6;animation:dash 1.2s linear infinite}@keyframes dash{to{stroke-dashoffset:-12}}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<section class="band"><div class="wrap">
+  <h1>One script, one line per server: patched or not</h1>
+  <p class="lede"><code>Test-NemesIIS.ps1</code> runs on each Windows server through the Datto RMM agent. It checks the System.Web.dll that IIS loads against Microsoft's fixed build for NemesIIS (CVE-2026-142748) and reports one status. An exit code of 1 shows up in Datto as an alert.</p>
+
+  <figure class="panel" style="margin-top:20px">
+    <svg class="route" viewBox="0 0 1180 300" role="img" aria-label="A Datto component is pushed to the agent on each server, runs as SYSTEM, checks four facts, and returns a status line, exit code and optional UDF value back to the Datto console.">
+      <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+      <!-- console -->
+      <rect x="10" y="40" width="210" height="210" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      <text x="26" y="70" class="t">Datto RMM console</text>
+      <text x="26" y="100">Component:</text><text x="26" y="118" class="s">Test-NemesIIS (PowerShell)</text>
+      <text x="26" y="148">Variables:</text><text x="26" y="166" class="s">UDF = 12</text><text x="26" y="184" class="s">AlertWhenNotExposed = false</text>
+      <text x="26" y="216">Quick job / scheduled job</text><text x="26" y="234" class="s">or Monitor component</text>
+      <!-- arrow out -->
+      <line x1="220" y1="110" x2="318" y2="110" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)" class="flow"/>
+      <text x="230" y="100" class="s">pushes script</text>
+      <!-- server -->
+      <rect x="322" y="20" width="560" height="260" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      <text x="338" y="48" class="t">Windows server · Datto agent runs it as SYSTEM</text>
+      <g>
+        <rect x="338" y="66" width="250" height="44" fill="none" stroke="currentColor"/><text x="350" y="86" class="t">1 · OS build</text><text x="350" y="102" class="s">20348 → Server 2022 row</text>
+        <rect x="338" y="120" width="250" height="44" fill="none" stroke="currentColor"/><text x="350" y="140" class="t">2 · GAC System.Web.dll</text><text x="350" y="156" class="s">4.x and 2.0 (3.5) versions</text>
+        <rect x="338" y="174" width="250" height="44" fill="none" stroke="currentColor"/><text x="350" y="194" class="t">3 · IIS + ASP.NET?</text><text x="350" y="210" class="s">W3SVC, InetStp, applicationHost</text>
+        <rect x="338" y="228" width="250" height="44" fill="none" stroke="currentColor"/><text x="350" y="248" class="t">4 · KBs + pending reboot</text><text x="350" y="264" class="s">supporting evidence only</text>
+      </g>
+      <line x1="588" y1="168" x2="638" y2="168" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)"/>
+      <rect x="642" y="96" width="222" height="144" fill="none" stroke="var(--brick)" stroke-width="2"/>
+      <text x="656" y="122" class="t">Compare with MSRC</text>
+      <text x="656" y="142" class="s">fixed build per OS + branch</text>
+      <text x="656" y="172">4.8.4800 &lt; 4.8.4813</text>
+      <text x="656" y="196" class="t" fill="var(--brick)" style="fill:var(--brick)">→ VULNERABLE, exit 1</text>
+      <text x="656" y="222" class="s">(example)</text>
+      <!-- back -->
+      <line x1="882" y1="168" x2="958" y2="168" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)" class="flow"/>
+      <text x="888" y="158" class="s">stdout + exit</text>
+      <rect x="962" y="40" width="208" height="210" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      <text x="978" y="70" class="t">What you see</text>
+      <text x="978" y="100">Job: failed (exit 1)</text><text x="978" y="118" class="s">= needs action</text>
+      <text x="978" y="148">Monitor: alert raised</text><text x="978" y="166" class="s">from &lt;-Start Result-&gt;</text>
+      <text x="978" y="196">UDF 12 column:</text><text x="978" y="214" class="s">status line, sortable</text><text x="978" y="232" class="s">across all devices</text>
+    </svg>
+    <figcaption>The agent runs the script locally. Nothing leaves the server except the status text, the exit code and the optional UDF value.</figcaption>
+  </figure>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap grid2">
+  <figure class="panel">
+    <h2>How it picks a status</h2>
+    <svg class="route" viewBox="0 0 520 470" role="img" aria-label="Decision chart: versions at or above the fixed build give PATCHED; otherwise no IIS gives NOT_EXPOSED; IIS on an OS with no fix gives NO_PATCH_AVAILABLE; KB installed with reboot pending gives REBOOT_REQUIRED; otherwise VULNERABLE.">
+      <defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+      <g fill="none" stroke="currentColor" stroke-width="1.5">
+        <rect x="10" y="10" width="300" height="50"/><rect x="10" y="110" width="300" height="50"/><rect x="10" y="210" width="300" height="50"/><rect x="10" y="310" width="300" height="50"/><rect x="10" y="410" width="300" height="50"/>
+        <line x1="160" y1="60" x2="160" y2="106" marker-end="url(#ar2)"/><line x1="160" y1="160" x2="160" y2="206" marker-end="url(#ar2)"/><line x1="160" y1="260" x2="160" y2="306" marker-end="url(#ar2)"/><line x1="160" y1="360" x2="160" y2="406" marker-end="url(#ar2)"/>
+        <line x1="310" y1="35" x2="346" y2="35" marker-end="url(#ar2)"/><line x1="310" y1="135" x2="346" y2="135" marker-end="url(#ar2)"/><line x1="310" y1="235" x2="346" y2="235" marker-end="url(#ar2)"/><line x1="310" y1="335" x2="346" y2="335" marker-end="url(#ar2)"/>
+      </g>
+      <text x="24" y="40">Every branch ≥ fixed build?</text>
+      <text x="24" y="140">IIS with ASP.NET installed?</text>
+      <text x="24" y="240">OS listed by Microsoft?</text>
+      <text x="24" y="340">December KB in + reboot pending?</text>
+      <text x="24" y="440" class="t" style="fill:var(--brick)">VULNERABLE · exit 1</text>
+      <text x="168" y="90" class="s">no</text><text x="168" y="190" class="s">yes</text><text x="168" y="290" class="s">yes</text><text x="168" y="390" class="s">no</text>
+      <text x="316" y="28" class="s">yes</text><text x="316" y="128" class="s">no</text><text x="316" y="228" class="s">no</text><text x="316" y="328" class="s">yes</text>
+      <text x="352" y="40" class="t" style="fill:var(--ok)">PATCHED · 0</text>
+      <text x="352" y="140" class="t" style="fill:var(--ok)">NOT_EXPOSED · 0</text>
+      <text x="352" y="240" class="t" style="fill:var(--brick)">NO_PATCH · 1</text>
+      <text x="352" y="340" class="t" style="fill:var(--brick)">REBOOT_REQ · 1</text>
+    </svg>
+    <figcaption>Anything the script can't decide, such as ASP.NET registered but no System.Web.dll found, returns UNKNOWN with exit 1. It never passes by default.</figcaption>
+  </figure>
+
+  <div class="panel">
+    <h2>What each status means for you</h2>
+    <table class="stack">
+      <thead><tr><th>Status</th><th>Exit</th><th>Do this</th></tr></thead>
+      <tbody id="st"></tbody>
+    </table>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <div class="panel">
+    <h2>What the job output looks like</h2>
+    <p class="note">The first tab is the real output from the dev machine (Windows 11 26H2, no IIS). The others are representative samples built from the script's own message formats.</p>
+    <div class="tabs" role="tablist" id="tabs"></div>
+    <div class="bar"><span id="cap"></span><button class="copy" id="cp" type="button">Copy output</button></div>
+    <pre id="out" role="tabpanel"></pre>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap grid2">
+  <div class="panel">
+    <h2>Set it up in Datto RMM</h2>
+    <ol class="steps">
+      <li><b>Components → New Component.</b> Category <i>Scripts</i> for a job, or <i>Monitors</i> for a recurring check. Script type <b>PowerShell</b>. Paste the whole of <code>Test-NemesIIS.ps1</code>.</li>
+      <li><b>Add variables (optional).</b> <code>UDF</code> as a string such as <code>12</code>, and <code>AlertWhenNotExposed</code> as a boolean. Datto passes them in as environment variables, which the script reads.</li>
+      <li><b>Name the UDF.</b> In Setup → Account settings → User-defined fields, name the field you picked (for example "NemesIIS") and keep it as text.</li>
+      <li><b>Run a quick job on one IIS server first.</b> Check that the stdout shows the status line and that the UDF column fills in. This is the one part not yet tested live.</li>
+      <li><b>Roll out.</b> Schedule the job daily against a filter of your Windows servers, or attach the monitor to a policy. Sort or filter the device list by the UDF column to see who is still exposed.</li>
+    </ol>
+  </div>
+  <div class="panel">
+    <h2>Why it checks the file, not the KB</h2>
+    <p>The December KBs are replaced by later monthly updates, so "KB5137287 not installed" stops meaning anything by January. The System.Web.dll version only moves forward, so comparing it with Microsoft's fixed build stays correct after any later update.</p>
+    <p>The script reads the copy in the GAC, which is the file IIS actually loads. While a reboot is pending the old file is still there, so a server waiting on its reboot can't show as patched.</p>
+    <p class="note">Fixed builds come from Microsoft's Security Update Guide entry for CVE-2026-142748 (December 2026 release). Server 2012 and 2012 R2 have no fix, so with IIS and ASP.NET they report NO_PATCH_AVAILABLE.</p>
+  </div>
+</div></section>
+
+<script>{
+const statuses=[
+ ['PATCHED',0,'Nothing. Every installed .NET branch is at or above the fixed build.'],
+ ['NOT_EXPOSED',0,'No IIS with ASP.NET, so not reachable through IIS. If the line says "framework unpatched", patch at the next window.'],
+ ['VULNERABLE',1,'Install the KB named in the output, or any later .NET update, then reboot.'],
+ ['REBOOT_REQUIRED',1,'The update is installed but not active yet. Reboot now.'],
+ ['NO_PATCH_AVAILABLE',1,'2012 / 2012 R2 or another OS with no fix. Upgrade, isolate the server, or restrict HTTP access.'],
+ ['UNKNOWN',1,'Read the diagnostic lines and check by hand.']];
+document.getElementById('st').innerHTML=statuses.map(([s,e,d])=>`<tr><td><span class="pill ${e?'alert':'fine'}">${s}</span></td><td class="x">${e}</td><td>${d}</td></tr>`).join('');
+
+const head=(s)=>`<-Start Result->\nStatus=NemesIIS CVE-2026-142748: ${s}\n<-End Result->\n<-Start Diagnostic->\n`;
+const samples=[
+ ['NOT_EXPOSED (real)','Real output, dev machine, exit 0',
+  head('NOT_EXPOSED (framework unpatched) | 4.8.1=4.8.10002.0 3.5=2.0.50727.9183')+
+`Host: SERVER01 | Windows 10 Pro (build 26300) | .NET 4 Release 534296
+IIS (W3SVC) present: False | ASP.NET registered in IIS: False
+ - 4.8.1 System.Web 4.8.10002.0 <  fixed 4.8.10011.0: NOT patched.
+ - 3.5 System.Web 2.0.50727.9183 <  fixed 2.0.50727.9192: NOT patched.
+ - None of the December 2026 KBs (KB5137299) are listed as installed (a later cumulative update also counts if the build check passes).
+ - A reboot is pending.
+ - IIS with ASP.NET is not installed: not reachable over HTTP.
+ - Not exposed, but framework unpatched. Patch at the next window.
+<-End Diagnostic->`],
+ ['VULNERABLE','Sample: Server 2022 web server, exit 1',
+  head('VULNERABLE | 4.8=4.8.4800.0 3.5=2.0.50727.9183')+
+`Host: WEB01 | Windows Server 2022 Standard (build 20348) | .NET 4 Release 528449
+IIS (W3SVC) present: True | ASP.NET registered in IIS: True
+ - 4.8 System.Web 4.8.4800.0 <  fixed 4.8.4813.0: NOT patched.
+ - 3.5 System.Web 2.0.50727.9183 <  fixed 2.0.50727.9192: NOT patched.
+ - None of the December 2026 KBs (KB5137287, KB5137284) are listed as installed (a later cumulative update also counts if the build check passes).
+ - IIS with ASP.NET is installed: exposed over HTTP.
+ - Install KB5137287 / KB5137284 (or a later .NET Framework cumulative update) and reboot.
+<-End Diagnostic->`],
+ ['REBOOT_REQUIRED','Sample: Server 2025 after patching, before reboot, exit 1',
+  head('REBOOT_REQUIRED | 4.8.1=4.8.9300.0 3.5=2.0.50727.9183')+
+`Host: APP02 | Windows Server 2025 Datacenter (build 26100) | .NET 4 Release 533320
+IIS (W3SVC) present: True | ASP.NET registered in IIS: True
+ - 4.8.1 System.Web 4.8.9300.0 <  fixed 4.8.9366.0: NOT patched.
+ - 3.5 System.Web 2.0.50727.9183 <  fixed 2.0.50727.9192: NOT patched.
+ - December 2026 KB(s) installed: KB5137282.
+ - A reboot is pending.
+ - IIS with ASP.NET is installed: exposed over HTTP.
+ - Reboot to finish installing the update, then run this check again.
+<-End Diagnostic->`],
+ ['PATCHED','Sample: Server 2022 after reboot, exit 0',
+  head('PATCHED | 4.8=4.8.4813.0 3.5=2.0.50727.9192')+
+`Host: WEB01 | Windows Server 2022 Standard (build 20348) | .NET 4 Release 528449
+IIS (W3SVC) present: True | ASP.NET registered in IIS: True
+ - 4.8 System.Web 4.8.4813.0 >= fixed 4.8.4813.0: patched.
+ - 3.5 System.Web 2.0.50727.9192 >= fixed 2.0.50727.9192: patched.
+ - December 2026 KB(s) installed: KB5137287.
+ - IIS with ASP.NET is installed: exposed over HTTP.
+<-End Diagnostic->`],
+ ['NO_PATCH_AVAILABLE','Sample: Server 2012 R2 with IIS, exit 1',
+  head('NO_PATCH_AVAILABLE | 4.8=4.8.4739.0')+
+`Host: LEGACY01 | Windows Server 2012 R2 Standard (build 9600) | .NET 4 Release 528049
+IIS (W3SVC) present: True | ASP.NET registered in IIS: True
+ - 4.8 System.Web 4.8.4739.0: no Microsoft fix listed for Windows build 9600.
+ - IIS with ASP.NET is installed: exposed over HTTP.
+ - Upgrade the OS, or isolate the server / restrict HTTP access to trusted IPs.
+<-End Diagnostic->`]];
+const tabs=document.getElementById('tabs'),out=document.getElementById('out'),cap=document.getElementById('cap');
+tabs.innerHTML=samples.map(([n],i)=>`<button type="button" role="tab" id="t${i}" aria-selected="false">${n}</button>`).join('');
+function show(i){samples.forEach((_,j)=>document.getElementById('t'+j).setAttribute('aria-selected',String(i===j)));out.textContent=samples[i][2];cap.textContent=samples[i][1];}
+tabs.addEventListener('click',e=>{const b=e.target.closest('button');if(b)show(+b.id.slice(1));});
+tabs.addEventListener('keydown',e=>{const cur=samples.findIndex((_,j)=>document.getElementById('t'+j).getAttribute('aria-selected')==='true');
+ if(e.key==='ArrowRight'||e.key==='ArrowLeft'){const n=(cur+(e.key==='ArrowRight'?1:samples.length-1))%samples.length;show(n);document.getElementById('t'+n).focus();}});
+document.getElementById('cp').addEventListener('click',async()=>{const b=document.getElementById('cp');try{await navigator.clipboard.writeText(out.textContent);b.textContent='Copied';}catch{b.textContent='Copy blocked';}setTimeout(()=>b.textContent='Copy output',1500);});
+show(0);
+}</script>
+</body>
+</html>
