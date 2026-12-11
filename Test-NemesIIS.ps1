@@ -120,6 +120,7 @@ function Get-NemesIISVerdict {
 
     $unpatched = @()
     $unknown = @()
+    $kbFixes = $false   # at least one unpatched branch is fixed by this build's December KB
     foreach ($c in @($Facts.Components)) {
         if ($null -eq $os) {
             $details.Add(("{0} System.Web {1}: no Microsoft fix listed for Windows build {2}." -f $c.Branch, $c.Version, $Facts.OSBuild))
@@ -158,8 +159,9 @@ function Get-NemesIISVerdict {
             $details.Add(("{0} System.Web {1} <  fixed {2}{3}: NOT patched." -f $c.Branch, $c.Version, $fixed, $note))
             $unpatched += $c
             if ($borrowed) {
-                $details.Add(("No update fixes {0} on {1}: move to a branch Microsoft lists for it ({2}) and install its update." -f $c.Branch, $os.Name, (($os.Fixed.Keys | Sort-Object) -join ', ')))
-            }
+                $targets = @($os.Fixed.Keys | Where-Object { $_ -ne '3.5' } | Sort-Object) -join ', '
+                $details.Add(("No update fixes {0} on {1}: move to a branch Microsoft lists for it ({2}) and install its update." -f $c.Branch, $os.Name, $targets))
+            } else { $kbFixes = $true }
         }
     }
 
@@ -188,7 +190,8 @@ function Get-NemesIISVerdict {
     }
     $rebootFinishes = $Facts.RebootPending -and $present.Count -gt 0
     $action = $(if ($rebootFinishes) { 'Reboot to finish installing the update, then run this check again.' }
-                else { "Install $($os.KBs -join ' / ') (or a later .NET Framework cumulative update) and reboot." })
+                elseif ($kbFixes) { "Install $($os.KBs -join ' / ') (or a later .NET Framework cumulative update) and reboot." }
+                else { 'No update for this Windows build fixes the installed .NET version: follow the step above.' })
     if (-not $Facts.IISAspNet) {
         $details.Add('The .NET Framework is unpatched. Patch now: the server becomes exposed as soon as IIS is added, and ASP.NET hosted outside IIS (e.g. SSRS on HTTP.sys) may already be reachable.')
         $details.Add($action)
