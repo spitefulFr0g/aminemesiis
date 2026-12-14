@@ -170,7 +170,7 @@ code{font:14px ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
 const statuses=[
  ['PATCHED',0,'Nothing. Every installed .NET branch is at or above the fixed build.'],
  ['ASPNET_NOT_INSTALLED',0,'Nothing. ASP.NET is not installed, so there is nothing to patch.'],
- ['PATCH_REQUIRED (NOT_EXPOSED)',1,'Patch now. No IIS today, but the framework is vulnerable: adding IIS exposes it at once, and ASP.NET hosted outside IIS may already be reachable.'],
+ ['PATCH_REQUIRED (NOT_EXPOSED)',1,'Patch now, following the last diagnostic line (install the KB, reboot, or move to a supported .NET version). No IIS today, but the framework is vulnerable: adding IIS exposes it at once, and ASP.NET hosted outside IIS may already be reachable.'],
  ['NO_PATCH_AVAILABLE (NOT_EXPOSED)',1,'No IIS, and no fix exists for this OS (2012 / 2012 R2). Plan an OS upgrade and do not add IIS.'],
  ['VULNERABLE',1,'Install the KB named in the output, or any later .NET update, then reboot.'],
  ['REBOOT_REQUIRED',1,'The update is installed but not active yet. Reboot now.'],

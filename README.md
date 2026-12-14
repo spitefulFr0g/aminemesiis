@@ -38,7 +38,7 @@ later update.
 | --- | --- | --- | --- |
 | `PATCHED` | 0 | Every installed .NET version is at or above the fixed build | Nothing |
 | `ASPNET_NOT_INSTALLED` | 0 | ASP.NET isn't installed (no `System.Web.dll`), so nothing on the server can be vulnerable | Nothing |
-| `PATCH_REQUIRED (NOT_EXPOSED)` | 1 | .NET is below the fixed build, but IIS with ASP.NET isn't installed, so it can't be reached through IIS today. It is exposed as soon as IIS is added, and ASP.NET hosted another way (such as SSRS on HTTP.sys) may be reachable now | Patch now: install the KB named in the output, or any later .NET update, then reboot |
+| `PATCH_REQUIRED (NOT_EXPOSED)` | 1 | .NET is below the fixed build, but IIS with ASP.NET isn't installed, so it can't be reached through IIS today. It is exposed as soon as IIS is added, and ASP.NET hosted another way (such as SSRS on HTTP.sys) may be reachable now | Patch now: do what the last diagnostic line says. Usually that is installing the KB named there (or any later .NET update) and rebooting. It may say to reboot only, or to move to a supported .NET version first |
 | `NO_PATCH_AVAILABLE (NOT_EXPOSED)` | 1 | IIS with ASP.NET isn't installed, and the Windows version has no fix (Server 2012 / 2012 R2) | Plan an OS upgrade. Don't add IIS to this server |
 | `VULNERABLE` | 1 | IIS with ASP.NET is installed and a .NET version is below the fixed build | Install the KB named in the output, or any later .NET update, then reboot |
 | `REBOOT_REQUIRED` | 1 | The December KB is installed but the old files are still in place until a reboot | Reboot now |

@@ -150,7 +150,7 @@ ol.rules{padding-left:1.4em}ol.rules li{margin-bottom:10px}
     <li>Each installed branch is compared with the fixed build for this Windows build. A branch is <i>unpatched</i> if it's below the fixed build, out of support, or on a Windows build with no fix. If Microsoft lists no fixed build for that branch on this OS (for example 4.8 on Server 2025), the branch is compared with the highest fixed build Microsoft lists for it on any OS. That can only lean toward "unpatched", never toward a false "patched".</li>
     <li><b>Everything patched</b> → <span class="pill fine">PATCHED</span>, whatever the IIS state.</li>
     <li><b>Windows build with no fix</b> → <span class="pill alert">NO_PATCH_AVAILABLE</span>, or <span class="pill alert">NO_PATCH_AVAILABLE (NOT_EXPOSED)</span> without IIS.</li>
-    <li><b>Unpatched, no IIS with ASP.NET</b> → <span class="pill alert">PATCH_REQUIRED (NOT_EXPOSED)</span>. It can't be reached through IIS today, but it is exposed as soon as IIS is added, and ASP.NET hosted outside IIS may already be reachable. Patch now.</li>
+    <li><b>Unpatched, no IIS with ASP.NET</b> → <span class="pill alert">PATCH_REQUIRED (NOT_EXPOSED)</span>. It can't be reached through IIS today, but it is exposed as soon as IIS is added, and ASP.NET hosted outside IIS may already be reachable. Patch now, following the last diagnostic line.</li>
     <li><b>Exposed, unpatched, a December KB installed and a reboot pending</b> → <span class="pill alert">REBOOT_REQUIRED</span>.</li>
     <li><b>Exposed and unpatched</b> → <span class="pill alert">VULNERABLE</span>.</li>
     <li>Anything left over → <span class="pill alert">UNKNOWN</span>.</li>
